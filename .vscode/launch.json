@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "MND: Django development server",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/mnd/manage.py",
+      "args": ["runserver", "0.0.0.0:8000", "--noreload"],
+      "cwd": "${workspaceFolder}",
+      "django": true,
+      "justMyCode": true
+    }
+  ]
+}

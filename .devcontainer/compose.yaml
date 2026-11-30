@@ -1,0 +1,72 @@
+name: mnd-devcontainer
+
+services:
+  devcontainer:
+    build:
+      context: ..
+      dockerfile: .devcontainer/Dockerfile
+    command: sleep infinity
+    volumes:
+      - ..:/workspaces/mnd
+    working_dir: /workspaces/mnd
+    env_file:
+      - ../docker/dev/envs/postgres
+      - ../docker/dev/envs/runserver
+    environment:
+      DJANGO_SETTINGS_MODULE: mnd.settings
+      PYTHONPATH: /workspaces/mnd/rdrf/rdrf:/workspaces/mnd/mnd
+      DBSERVER: db
+      CLINICAL_DBSERVER: clinicaldb
+      ALLOWED_HOSTS: "localhost 127.0.0.1 [::1]"
+      STATIC_ROOT: /workspaces/mnd/data/dev/static
+      MEDIA_ROOT: /workspaces/mnd/data/dev/media
+      WRITABLE_DIRECTORY: /workspaces/mnd/data/dev/scratch
+      LOG_DIRECTORY: /workspaces/mnd/data/dev/log
+      BREACHED_PASSWORD_DETECTION_ENABLED: "False"
+      OVERRIDE_EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+      EMAIL_HOST: smtp4dev
+      EMAIL_PORT: "25"
+      EMAIL_HOST_USER: ""
+    depends_on:
+      db:
+        condition: service_healthy
+      clinicaldb:
+        condition: service_healthy
+      smtp4dev:
+        condition: service_started
+
+  smtp4dev:
+    image: rnwood/smtp4dev:v3
+    environment:
+      ServerOptions__Urls: http://*:80
+      ServerOptions__HostName: smtp4dev
+    ports:
+      - "127.0.0.1:8051:80"
+
+  db:
+    image: postgres:${POSTGRES_VERSION:-16.6}
+    env_file:
+      - ../docker/dev/envs/postgres
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_USER\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  clinicaldb:
+    image: postgres:${POSTGRES_VERSION:-16.6}
+    env_file:
+      - ../docker/dev/envs/postgres
+    volumes:
+      - clinicaldb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_USER\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  db_data:
+  clinicaldb_data:
