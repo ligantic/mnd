@@ -1,0 +1,11 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+
+{% block signup_content %}
+<section class="mnd-surface" aria-labelledby="saved-title">
+  <h2 class="h4" id="saved-title">{% translate "Your contact information is saved" %}</h2>
+  <p>{% translate "The next patient registration steps are still being developed. You can return to this draft later." %}</p>
+  <p>{% translate "To continue in another browser session, request a link using your email address and surname." %}</p>
+  <a class="btn btn-primary mnd-target" href="{% url 'signup_resume_request' registry_code 'patient' %}">{% translate "Request a resume link" %}</a>
+</section>
+{% endblock %}

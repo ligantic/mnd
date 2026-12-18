@@ -1,0 +1,170 @@
+/* Optional MND Australia-inspired theme; load after Bootstrap and registry CSS. */
+.mnd-theme {
+  --mnd-blue: #2254a0;
+  --mnd-blue-dark: #193f79;
+  --mnd-blue-light: #e8f3ff;
+  --mnd-orange: #df6c32;
+  --mnd-orange-hover: #e9824c;
+  --mnd-orange-text: #1a1a1a;
+  --mnd-text: #2c2b2b;
+  --mnd-white: #fff;
+  --mnd-border: #768596;
+  --mnd-focus: #193f79;
+  --mnd-font-body: Geist, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mnd-font-heading: "Shippori Mincho", Georgia, serif;
+  --mnd-radius: 0.375rem;
+  --mnd-space-1: 0.5rem;
+  --mnd-space-2: 1rem;
+  --mnd-space-3: 1.5rem;
+  --mnd-space-4: 2rem;
+  --mnd-target-size: 44px;
+  --mnd-target-gap: 1.25rem;
+
+  color: var(--mnd-text);
+  background-color: var(--mnd-white);
+  font-family: var(--mnd-font-body);
+  line-height: 1.5;
+}
+
+.mnd-theme h1,
+.mnd-theme h2,
+.mnd-theme .mnd-heading {
+  color: var(--mnd-blue);
+  font-family: var(--mnd-font-heading);
+  font-weight: 500;
+  line-height: 1.2;
+}
+
+.mnd-theme a:not(.btn) {
+  color: var(--mnd-blue);
+  text-decoration: underline;
+}
+
+.mnd-theme .mnd-surface {
+  background-color: var(--mnd-blue-light);
+  border-radius: var(--mnd-radius);
+  padding: var(--mnd-space-3);
+}
+
+.mnd-theme .btn-primary,
+.mnd-theme .btn-primary:disabled,
+.mnd-theme .btn-primary.disabled {
+  color: var(--mnd-white);
+  background-color: var(--mnd-blue);
+  border-color: var(--mnd-blue);
+}
+
+.mnd-theme .btn-primary:not(:disabled):not(.disabled):hover,
+.mnd-theme .btn-primary:not(:disabled):not(.disabled):active {
+  color: var(--mnd-white);
+  background-color: var(--mnd-blue-dark);
+  border-color: var(--mnd-blue-dark);
+}
+
+.mnd-theme .mnd-btn-forward {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.625rem 1.25rem;
+  color: var(--mnd-orange-text);
+  background-color: var(--mnd-orange);
+  border-color: var(--mnd-orange);
+  font-weight: 500;
+}
+
+.mnd-theme .mnd-btn-forward:not(:disabled):not(.disabled):hover,
+.mnd-theme .mnd-btn-forward:not(:disabled):not(.disabled):active {
+  color: var(--mnd-orange-text);
+  background-color: var(--mnd-orange-hover);
+  border-color: var(--mnd-orange-hover);
+}
+
+.mnd-theme .mnd-btn-forward .mnd-arrow {
+  flex: 0 0 auto;
+  font-size: 1.25em;
+  line-height: 1;
+}
+
+.mnd-theme .btn-outline-primary {
+  color: var(--mnd-blue);
+  border-color: var(--mnd-blue);
+}
+
+.mnd-theme .btn-outline-primary:not(:disabled):not(.disabled):hover,
+.mnd-theme .btn-outline-primary:not(:disabled):not(.disabled):active {
+  color: var(--mnd-white);
+  background-color: var(--mnd-blue);
+  border-color: var(--mnd-blue);
+}
+
+.mnd-theme .form-control,
+.mnd-theme .form-select {
+  border-color: var(--mnd-border);
+  border-radius: var(--mnd-radius);
+}
+
+.mnd-theme .mnd-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--mnd-target-size);
+  min-height: var(--mnd-target-size);
+}
+
+.mnd-theme .form-control.mnd-large-control,
+.mnd-theme .form-select.mnd-large-control {
+  min-height: var(--mnd-target-size);
+}
+
+.mnd-theme .mnd-date-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mnd-target-gap);
+}
+
+.mnd-theme .mnd-date-fields > div {
+  flex: 1 1 7rem;
+  min-width: 0;
+}
+
+.mnd-theme .mnd-choice-list {
+  display: grid;
+  gap: var(--mnd-target-gap);
+}
+
+.mnd-theme .mnd-choice {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: var(--mnd-target-size);
+  padding: 0.75rem 1rem;
+  color: var(--mnd-text);
+  background-color: var(--mnd-white);
+  border: 1px solid var(--mnd-border);
+  border-radius: var(--mnd-radius);
+  cursor: pointer;
+}
+
+.mnd-theme .mnd-choice input {
+  flex: 0 0 auto;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--mnd-blue);
+}
+
+.mnd-theme .mnd-choice input:checked + span {
+  font-weight: 700;
+}
+
+.mnd-theme .mnd-choice:focus-within {
+  outline: 3px solid var(--mnd-focus);
+  outline-offset: 2px;
+}
+
+.mnd-theme :focus-visible {
+  outline: 3px solid var(--mnd-focus);
+  outline-offset: 2px;
+}

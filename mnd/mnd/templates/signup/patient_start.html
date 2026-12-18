@@ -1,0 +1,58 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n recaptcha_site_key %}
+
+{% block extrahead %}
+  {{ block.super }}
+  {% if show_contact %}
+    {% get_current_language as LANGUAGE_CODE %}
+    <script src="https://www.recaptcha.net/recaptcha/api.js?hl={{ LANGUAGE_CODE }}"></script>
+  {% endif %}
+{% endblock %}
+
+{% block signup_content %}
+{% if show_contact %}
+  <section class="mnd-surface" aria-labelledby="contact-title">
+    <h2 class="h4" id="contact-title">{% translate "Contact information" %}</h2>
+    <p>{% translate "You can save your contact information now. The remaining registration steps are still being developed." %}</p>
+    <p>{% translate "Use your own email address. You will need to verify it before accessing the registry or continuing in a new browser session." %}</p>
+    <p>{% translate "All fields are required unless marked optional." %}</p>
+    {% if user.is_authenticated %}
+      <p>{% translate "After saving, request the email link and open it while signed in to continue." %}</p>
+    {% endif %}
+    <form method="post">
+      {% csrf_token %}
+      {% include "signup/form_fields.html" %}
+      <div class="g-recaptcha mb-3 overflow-auto" data-sitekey="{% recaptcha_site_key %}"></div>
+      <button class="btn mnd-btn-forward mnd-target" type="submit">{% translate "Continue" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></button>
+      <a class="btn btn-outline-primary mnd-target" href="{% url 'registration_register' registry_code %}">{% translate "Back" %}</a>
+    </form>
+  </section>
+{% else %}
+  <section class="mnd-surface" aria-labelledby="welcome-title">
+    <h2 class="h4" id="welcome-title">{% translate "Welcome to the MiNDAUS Registry" %}</h2>
+    <p><strong>{% translate "The Registry is for people diagnosed with MND who reside in Australia." %}</strong></p>
+    <p>{% translate "Register yourself or provide information on behalf of someone you care for." %}</p>
+    <div class="row g-4">
+      <div class="col-md-6">
+        <div class="border bg-white p-3 h-100">
+          <h3 class="h5">{% translate "I'm a participant" %}</h3>
+          <p>{% translate "I'd like to enter my own information." %}</p>
+          <a class="btn mnd-btn-forward mnd-target" href="?start=1">{% translate "Continue as a participant" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></a>
+        </div>
+      </div>
+      <div class="col-md-6">
+        <div class="border bg-white p-3 h-100">
+          <h3 class="h5">{% translate "I'm a carer" %}</h3>
+          <p>{% translate "I'd like to enter information for a participant to review." %}</p>
+          <button type="button" class="btn mnd-btn-forward mnd-target" data-message="{% translate 'Carer registration is not yet available.' %}" onclick="window.alert(this.dataset.message)">{% translate "Continue as a carer" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></button>
+          <noscript><p class="mt-2 mb-0">{% translate "Carer registration is not yet available." %}</p></noscript>
+        </div>
+      </div>
+    </div>
+    <p class="form-text mt-3 mb-0">{% translate "The participant will be asked to review a carer's answers. Submitting answers does not give a carer access to the participant's registry information." %}</p>
+    <p class="mt-3 mb-0">{% blocktranslate %}Need help registering? Contact the Operations Team at <a href="mailto:mindaus@mndaustralia.org.au">mindaus@mndaustralia.org.au</a>.{% endblocktranslate %}</p>
+    <p>{% translate "You can save your contact information now. The remaining registration steps are still being developed." %}</p>
+    <p class="mt-3 mb-0"><a href="{% url 'signup_resume_request' registry_code 'patient' %}">{% translate "Continue a saved registration" %}</a></p>
+  </section>
+{% endif %}
+{% endblock %}

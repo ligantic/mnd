@@ -18,9 +18,20 @@ from .views.mnd_landing_view import LandingView
 from .views.mnd_patient_view import AddPatientView, PatientEditView
 from .views.mnd_registration_view import MNDRegistrationView
 from .views.pdf_export_view import pdf_export
+from .views.signup import embedded_registration, registration
 
 # Any custom URLs go here before we include the TRRF urls
 urlpatterns = [
+    re_path(
+        r"^(?P<registry_code>\w+)/embed/register/?$",
+        embedded_registration,
+        name="embedded_registration_register",
+    ),
+    re_path(
+        r"^(?P<registry_code>\w+)/register/?$",
+        registration,
+        name="registration_register",
+    ),
     re_path(
         r"^pdf/about_me/(?P<registry_code>\w+)/(?P<patient_id>\d+)/?$",
         pdf_export,

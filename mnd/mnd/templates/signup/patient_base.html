@@ -1,0 +1,18 @@
+{% extends "rdrf_cdes/base.html" %}
+{% load i18n static %}
+
+{% block page_title %}{% translate "MiNDAUS Registry - Registration" %}{% endblock %}
+{% block in_context_translation %}{% endblock %}
+{% block extrahead %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'css/mnd-australia-theme.css' %}">
+{% endblock %}
+
+{% block content_wrapper %}
+  <div id="content" class="container">
+    <main class="mnd-theme p-3 p-md-4">
+      <h1 class="h3 pb-2">{% translate "MiNDAUS Registry - Registration" %}</h1>
+      {% block signup_content %}{% endblock %}
+    </main>
+  </div>
+{% endblock %}
