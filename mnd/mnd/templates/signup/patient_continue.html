@@ -1,11 +1,103 @@
 {% extends "signup/patient_base.html" %}
-{% load i18n %}
+{% load i18n static %}
+
+{% block extrahead %}
+  {{ block.super }}
+  {% if step == "diagnosis" %}<script src="{% static 'js/signup-patient-details.js' %}" defer></script>{% endif %}
+  {% if step == "clinic" %}<script src="{% static 'js/signup-clinic.js' %}" defer></script>{% endif %}
+{% endblock %}
 
 {% block signup_content %}
-<section class="mnd-surface" aria-labelledby="saved-title">
-  <h2 class="h4" id="saved-title">{% translate "Your contact information is saved" %}</h2>
-  <p>{% translate "The next patient registration steps are still being developed. You can return to this draft later." %}</p>
-  <p>{% translate "To continue in another browser session, request a link using your email address and surname." %}</p>
-  <a class="btn btn-primary mnd-target" href="{% url 'signup_resume_request' registry_code 'patient' %}">{% translate "Request a resume link" %}</a>
-</section>
+<nav class="mnd-step-nav d-flex flex-wrap gap-2 mb-3" aria-label="{% translate 'Registration steps' %}">
+  <a class="btn btn-outline-primary mnd-target" href="?step=contact" {% if step == "contact" %}aria-current="step"{% endif %}>1. {% translate "Contact information" %}</a>
+  <a class="btn btn-outline-primary mnd-target" href="?step=details" {% if step == "details" %}aria-current="step"{% endif %}>2. {% translate "Participant details" %}</a>
+  <a class="btn btn-outline-primary mnd-target" href="?step=diagnosis" {% if step == "diagnosis" %}aria-current="step"{% endif %}>3. {% translate "MND details" %}</a>
+  <a class="btn btn-outline-primary mnd-target" href="?step=clinic" {% if step == "clinic" %}aria-current="step"{% endif %}>4. {% translate "Clinic" %}</a>
+  <span class="btn btn-outline-secondary disabled">5. {% translate "Consent" %}</span>
+  <span class="btn btn-outline-secondary disabled">6. {% translate "Review" %}</span>
+</nav>
+{% if fatal_errors %}
+  <div class="alert alert-danger" role="alert">
+    {% for error in fatal_errors %}<p>{{ error }}</p>{% endfor %}
+    <a href="{% url 'signup_continue' signup.pk %}">{% translate "Reload your saved draft" %}</a>
+  </div>
+{% elif step == "contact" and signup.initiating_user_id %}
+  <section class="mnd-surface">
+    <h2 class="h4">{% translate "Contact Information" %}</h2>
+    <p>{% translate "Your contact information is saved." %}</p>
+    <dl>
+      <dt>{% translate "Given name" %}</dt><dd>{{ signup.payload.contact.given_name }}</dd>
+      <dt>{% translate "Surname" %}</dt><dd>{{ signup.payload.contact.surname }}</dd>
+      <dt>{% translate "Email address" %}</dt><dd>{{ signup.contact_email }}</dd>
+      <dt>{% translate "Phone number" %}</dt><dd>{{ signup.payload.contact.phone|default:"—" }}</dd>
+    </dl>
+    <p>{% translate "Contact information is locked after an account is linked. To request a change, contact support at" %} <a href="mailto:mindaus@mndaustralia.org.au">mindaus@mndaustralia.org.au</a>.</p>
+    <a class="btn mnd-btn-forward mnd-target" href="?step=details">{% translate "Continue" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></a>
+  </section>
+{% elif step == "pending" %}
+  <section class="mnd-surface">
+    <h2 class="h4">{% translate "Your answers are saved" %}</h2>
+    <p>{% translate "Consent and review are not yet available. Registration is not complete and no clinical record has been created." %}</p>
+    <a class="btn btn-outline-primary mnd-target" href="?step=clinic">{% translate "Back" %}</a>
+    <a class="btn btn-primary mnd-target" href="{% url 'signup_resume_request' registry_code 'patient' %}">{% translate "Request a resume link" %}</a>
+  </section>
+{% else %}
+  {% if saved %}
+    <div class="alert alert-success" role="status">{% translate "Your answers are saved. To continue in another browser session, request a link using your email address and surname." %}
+      <a href="{% url 'signup_resume_request' registry_code 'patient' %}">{% translate "Request a resume link" %}</a>
+    </div>
+  {% endif %}
+  <form method="post" action="{% url 'signup_continue' signup.pk %}" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="step" value="{{ step }}">
+    <input type="hidden" name="revision" value="{{ signup.revision }}">
+    {% if step == "clinic" %}<input type="hidden" name="other_option_touched" value="{{ request.POST.other_option_touched|default:'0' }}">{% endif %}
+    <section class="mnd-surface">
+      {% if step == "contact" %}<h2 class="h4">{% translate "Contact Information" %}</h2><p>{% translate "If you change your email address, you will need to verify the new address before account setup." %}</p>
+      {% elif step == "details" %}<h2 class="h4">{% translate "Participant Details" %}</h2>
+      {% elif step == "diagnosis" %}<h2 class="h4">{% translate "MND Details" %}</h2><p class="text-muted">{% translate "These are participant-reported details. Diagnosis year is required; if you're unsure about other details, leave them blank." %}</p>
+      {% else %}<h2 class="h4">{% translate "Clinic" %}</h2>{% endif %}
+      <p>{% translate "All fields are required unless marked optional." %}</p>
+      {% if form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+      {% if step == "contact" %}<div class="mnd-contact-fields">{% endif %}
+      {% for field in form %}
+        {% if field.name == "dob_day" %}<fieldset class="mb-3"><legend class="mnd-question-label">{% translate "Date of Birth" %}</legend><div class="mnd-date-fields">
+        {% elif field.name == "diagnosis_day" %}<fieldset class="mb-3"><legend class="mnd-question-label">{% translate "Date MND Confirmed" %}</legend><div class="mnd-date-fields">
+        {% elif field.name == "onset_day" %}<fieldset class="mb-3"><legend class="mnd-question-label">{% translate "Date of symptom onset" %}</legend><div class="mnd-date-fields">{% endif %}
+        {% if field.name == "sex" %}<div class="mnd-demographic-fields">{% endif %}
+        {% if field.name == "sex" or field.name == "indigenous" or field.name == "diagnosis_type" or field.name == "onset_site" or field.name == "clinics" or field.name == "other_option" %}
+          <fieldset class="mb-3"{% if field.help_text %} aria-describedby="{{ field.auto_id }}_helptext"{% endif %}><legend class="mnd-question-label">{{ field.label }}{% if field.field.signup_optional %} {% translate "(optional)" %}{% endif %}</legend>
+            {% if field.help_text %}<p class="form-text" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</p>{% endif %}
+            {% if field.name == "other_option" %}
+              <div data-exclusive-checkboxes>
+                {% for option in field %}{% if option.data.value != "none" %}<label class="mnd-check-option">{{ option.tag }}<span>{{ option.choice_label }}</span></label>{% endif %}{% endfor %}
+              </div>
+            {% else %}
+              <div class="mnd-choice-list{% if field.name == 'clinics' %} mnd-clinic-options{% endif %}">
+                {% for option in field %}<label class="mnd-choice"{% if field.name == "diagnosis_type" or field.name == "onset_site" %}{% if option.data.value in field.field.signup_other_values %} data-signup-other{% endif %}{% endif %}>{{ option.tag }}<span>{{ option.choice_label }}</span></label>{% endfor %}
+              </div>
+            {% endif %}
+            {% if field.errors %}<div class="invalid-feedback d-block" role="alert">{{ field.errors }}</div>{% endif %}
+          </fieldset>
+        {% else %}
+          {% if field.name == "diagnosis_other" %}<div data-signup-other-for="diagnosis_type">
+          {% elif field.name == "onset_other" %}<div data-signup-other-for="onset_site">
+          {% elif field.name == "postcode" %}<div class="mnd-postcode-field">{% endif %}
+          {% include "signup/patient_field.html" %}
+          {% if field.name == "diagnosis_other" or field.name == "onset_other" or field.name == "postcode" %}</div>{% endif %}
+        {% endif %}
+        {% if field.name == "indigenous" %}</div>{% endif %}
+        {% if field.name == "dob_year" or field.name == "diagnosis_year" or field.name == "onset_year" %}</div></fieldset>{% endif %}
+      {% endfor %}
+      {% if step == "contact" %}</div>{% endif %}
+    </section>
+    <div class="d-flex flex-wrap justify-content-between gap-2 mt-3">
+      {% if previous_step %}<a class="btn btn-outline-primary mnd-target" href="?step={{ previous_step }}">{% translate "Back" %}</a>{% else %}<span></span>{% endif %}
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-outline-primary mnd-target" name="action" value="save">{% translate "Save and continue later" %}</button>
+        <button class="btn mnd-btn-forward mnd-target" name="action" value="continue">{% translate "Continue" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></button>
+      </div>
+    </div>
+  </form>
+{% endif %}
 {% endblock %}

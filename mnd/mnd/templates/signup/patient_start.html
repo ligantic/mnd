@@ -13,7 +13,6 @@
 {% if show_contact %}
   <section class="mnd-surface" aria-labelledby="contact-title">
     <h2 class="h4" id="contact-title">{% translate "Contact information" %}</h2>
-    <p>{% translate "You can save your contact information now. The remaining registration steps are still being developed." %}</p>
     <p>{% translate "Use your own email address. You will need to verify it before accessing the registry or continuing in a new browser session." %}</p>
     <p>{% translate "All fields are required unless marked optional." %}</p>
     {% if user.is_authenticated %}
@@ -21,7 +20,10 @@
     {% endif %}
     <form method="post">
       {% csrf_token %}
-      {% include "signup/form_fields.html" %}
+      {% if form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+      <div class="mnd-contact-fields">
+        {% for field in form %}{% include "signup/patient_field.html" %}{% endfor %}
+      </div>
       <div class="g-recaptcha mb-3 overflow-auto" data-sitekey="{% recaptcha_site_key %}"></div>
       <button class="btn mnd-btn-forward mnd-target" type="submit">{% translate "Continue" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></button>
       <a class="btn btn-outline-primary mnd-target" href="{% url 'registration_register' registry_code %}">{% translate "Back" %}</a>
@@ -51,7 +53,6 @@
     </div>
     <p class="form-text mt-3 mb-0">{% translate "The participant will be asked to review a carer's answers. Submitting answers does not give a carer access to the participant's registry information." %}</p>
     <p class="mt-3 mb-0">{% blocktranslate %}Need help registering? Contact the Operations Team at <a href="mailto:mindaus@mndaustralia.org.au">mindaus@mndaustralia.org.au</a>.{% endblocktranslate %}</p>
-    <p>{% translate "You can save your contact information now. The remaining registration steps are still being developed." %}</p>
     <p class="mt-3 mb-0"><a href="{% url 'signup_resume_request' registry_code 'patient' %}">{% translate "Continue a saved registration" %}</a></p>
   </section>
 {% endif %}

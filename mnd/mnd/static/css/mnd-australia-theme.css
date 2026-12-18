@@ -98,10 +98,24 @@
   border-color: var(--mnd-blue);
 }
 
+.mnd-theme .mnd-step-nav .btn-outline-primary[aria-current="step"] {
+  color: var(--mnd-white);
+  background-color: var(--mnd-blue);
+  border-color: var(--mnd-blue);
+  font-weight: 600;
+}
+
 .mnd-theme .form-control,
 .mnd-theme .form-select {
   border-color: var(--mnd-border);
   border-radius: var(--mnd-radius);
+}
+
+.mnd-theme .form-label,
+.mnd-theme .mnd-question-label {
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 400;
 }
 
 .mnd-theme .mnd-target {
@@ -133,6 +147,24 @@
   gap: var(--mnd-target-gap);
 }
 
+.mnd-theme .mnd-check-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-height: 48px;
+  padding: 1rem 0;
+  border-top: 1px solid #dee2e6;
+  cursor: pointer;
+}
+
+.mnd-theme .mnd-check-option input {
+  flex: 0 0 auto;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0.2rem 0 0;
+  accent-color: var(--mnd-blue);
+}
+
 .mnd-theme .mnd-choice {
   box-sizing: border-box;
   display: flex;
@@ -162,6 +194,36 @@
 .mnd-theme .mnd-choice:focus-within {
   outline: 3px solid var(--mnd-focus);
   outline-offset: 2px;
+}
+
+@media (min-width: 768px) {
+  .mnd-theme .mnd-contact-fields,
+  .mnd-theme .mnd-demographic-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1rem;
+  }
+
+  .mnd-theme .mnd-demographic-fields .mnd-question-label {
+    min-height: 3rem;
+  }
+
+  .mnd-theme .mnd-postcode-field {
+    width: calc((100% - 1rem) / 2);
+  }
+}
+
+@media (min-width: 992px) {
+  .mnd-theme .mnd-clinic-options {
+    display: block;
+    column-count: 2;
+    column-gap: 1.5rem;
+  }
+
+  .mnd-theme .mnd-clinic-options .mnd-choice {
+    break-inside: avoid;
+    margin-bottom: var(--mnd-target-gap);
+  }
 }
 
 .mnd-theme :focus-visible {

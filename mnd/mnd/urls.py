@@ -1,5 +1,5 @@
 from django.conf.urls import include
-from django.urls import re_path
+from django.urls import path, re_path
 from rdrf.views.handler_views import (
     handler404,
     handler500,
@@ -18,10 +18,31 @@ from .views.mnd_landing_view import LandingView
 from .views.mnd_patient_view import AddPatientView, PatientEditView
 from .views.mnd_registration_view import MNDRegistrationView
 from .views.pdf_export_view import pdf_export
-from .views.signup import embedded_registration, registration
+from .views.signup import (
+    embedded_registration,
+    patient_account_setup,
+    patient_continue_endpoint,
+    patient_resume_link,
+    registration,
+)
 
 # Any custom URLs go here before we include the TRRF urls
 urlpatterns = [
+    path(
+        "signup/resume/link/<uuid:signup_id>/",
+        patient_resume_link,
+        name="signup_resume_link",
+    ),
+    path(
+        "signup/setup/<uuid:signup_id>/",
+        patient_account_setup,
+        name="signup_account_setup",
+    ),
+    re_path(
+        r"^signup/continue/(?P<signup_id>[0-9a-f-]+)/$",
+        patient_continue_endpoint,
+        name="signup_continue",
+    ),
     re_path(
         r"^(?P<registry_code>\w+)/embed/register/?$",
         embedded_registration,
