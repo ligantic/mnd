@@ -1,10 +1,12 @@
+from contextlib import nullcontext
 from datetime import date
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
+from django.core import mail
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponse
 from django.template.loader import render_to_string
@@ -29,15 +31,409 @@ from rdrf.services.signup import (
     create_verified_signup_account,
     find_resume_signup,
     issue_resume_token,
+    reopen_signup_for_edit,
+    request_resume,
 )
 from registry.groups.models import WorkingGroup, WorkingGroupType
 
-from mnd.forms.signup import ClinicForm, MNDDetailsForm, PatientDetailsForm
+from mnd.forms.signup import (
+    ClinicForm,
+    ConsentSelectionForm,
+    MNDDetailsForm,
+    PatientDetailsForm,
+)
 from mnd.views.signup import (
     PATIENT_SCHEMA,
     PatientContactForm,
+    _submit_signup,
+    continue_signup,
     patient_continue_endpoint,
 )
+
+
+@override_settings(
+    SIGNUP_ACCESS_GATE_ENABLED=True,
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_FROM_EMAIL="registry@example.com",
+)
+class SignupResumeEmailTests(SimpleTestCase):
+    @patch("rdrf.services.signup.make_full_url")
+    @patch("rdrf.services.signup.issue_resume_token")
+    @patch("rdrf.services.signup.find_resume_signup")
+    @patch("rdrf.services.signup._resume_rate_limit", return_value=True)
+    @patch("rdrf.services.signup.SignupResumeRateLimit.objects")
+    def test_resume_email_contains_only_a_draft_specific_link(
+        self, limits, rate_limit, find_signup, issue_token, full_url
+    ):
+        signup_id = uuid4()
+        registry = SimpleNamespace(has_feature=lambda feature: True)
+        find_signup.return_value = SimpleNamespace(
+            pk=signup_id,
+            contact_email="synthetic@example.com",
+            payload={"diagnosis": "synthetic health answer"},
+        )
+        issue_token.return_value = "synthetic-token"
+        full_url.return_value = f"https://example.com/signup/resume/{signup_id}/"
+
+        request_resume(
+            registry, "patient", "synthetic@example.com", "Example", "127.0.0.1"
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(message.to, ["synthetic@example.com"])
+        self.assertIn(f"/{signup_id}/#synthetic-token", message.body)
+        self.assertNotIn("synthetic health answer", message.body)
+        self.assertNotIn("Example", message.body)
+
+    @patch("rdrf.services.signup.issue_resume_token")
+    @patch("rdrf.services.signup.find_resume_signup", return_value=None)
+    @patch("rdrf.services.signup._resume_rate_limit", return_value=True)
+    @patch("rdrf.services.signup.SignupResumeRateLimit.objects")
+    def test_no_matching_draft_sends_no_email(
+        self, limits, rate_limit, find_signup, issue_token
+    ):
+        registry = SimpleNamespace(has_feature=lambda feature: True)
+        self.assertFalse(
+            request_resume(
+                registry,
+                "patient",
+                "synthetic@example.com",
+                "Example",
+                "127.0.0.1",
+            )
+        )
+        self.assertEqual(len(mail.outbox), 0)
+        issue_token.assert_not_called()
+
+    @patch("rdrf.services.signup.SignupWorkflow.objects")
+    @patch("rdrf.services.signup.find_resume_signup")
+    @patch("rdrf.services.signup.issue_resume_token")
+    @patch("rdrf.services.signup.make_full_url")
+    @patch("rdrf.services.signup._resume_rate_limit", return_value=True)
+    @patch("rdrf.services.signup.SignupResumeRateLimit.objects")
+    def test_submit_email_is_bound_to_the_exact_signup(
+        self,
+        limits,
+        rate_limit,
+        full_url,
+        issue_token,
+        find_signup,
+        workflow_objects,
+    ):
+        signup_id = uuid4()
+        registry = SimpleNamespace(has_feature=lambda feature: True)
+        signup = SimpleNamespace(
+            pk=signup_id,
+            registry=registry,
+            initiating_role="patient",
+            contact_email="synthetic@example.com",
+            contact_surname="example",
+        )
+        workflow_objects.filter.return_value.first.return_value = signup
+        issue_token.return_value = "single-use-token"
+        full_url.return_value = f"https://example.com/signup/{signup_id}/"
+
+        sent = request_resume(
+            registry,
+            "patient",
+            "synthetic@example.com",
+            "Example",
+            "127.0.0.1",
+            signup_id=signup_id,
+        )
+
+        self.assertTrue(sent)
+        find_signup.assert_not_called()
+        self.assertEqual(
+            workflow_objects.filter.call_args.kwargs,
+            {
+                "pk": signup_id,
+                "registry": registry,
+                "initiating_role": "patient",
+                "contact_email": "synthetic@example.com",
+                "contact_surname": "example",
+                "signup_state__in": [
+                    SignupWorkflow.SIGNUP_DRAFT,
+                    SignupWorkflow.SIGNUP_SUBMITTED,
+                ],
+            },
+        )
+
+
+class ConsentSelectionFormTests(SimpleTestCase):
+    class QuestionList(list):
+        def all(self):
+            return self
+
+        def order_by(self, field):
+            return self
+
+    def setUp(self):
+        questions = self.QuestionList(
+            [
+                SimpleNamespace(code="IhaveRead", question_label="Read", position=1),
+                SimpleNamespace(code="IUnderstand", question_label="Understand", position=2),
+            ]
+        )
+        self.section = SimpleNamespace(
+            code="1ReadPDF",
+            section_label="Participant information",
+            questions=questions,
+            is_valid=lambda answers: (
+                answers.get("IhaveRead") and answers.get("IUnderstand")
+            ),
+        )
+
+    def test_all_mode_records_every_configured_choice_as_agreed(self):
+        form = ConsentSelectionForm(
+            {"mode": "all"},
+            sections=[self.section],
+            require_valid=True,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(
+            form.to_payload("a" * 64),
+            {
+                "version": "a" * 64,
+                "mode": "all",
+                "answers": {
+                    "1ReadPDF": {
+                        "IhaveRead": True,
+                        "IUnderstand": True,
+                    }
+                },
+            },
+        )
+
+    def test_individual_mode_enforces_configured_rule_but_can_be_partially_saved(
+        self,
+    ):
+        data = {"mode": "individual", "consent_1ReadPDF_IhaveRead": "on"}
+        partial = ConsentSelectionForm(data, sections=[self.section])
+        self.assertTrue(partial.is_valid(), partial.errors)
+        self.assertFalse(partial.to_payload("b" * 64)["answers"]["1ReadPDF"]["IUnderstand"])
+
+        submitted = ConsentSelectionForm(
+            data, sections=[self.section], require_valid=True
+        )
+        self.assertFalse(submitted.is_valid())
+        self.assertTrue(submitted.non_field_errors())
+
+
+class SignupReopenSecurityTests(SimpleTestCase):
+    @patch("rdrf.services.signup.SignupAuditEvent.objects")
+    @patch("rdrf.services.signup.can_access_draft", return_value=True)
+    @patch("rdrf.services.signup.SignupWorkflow.objects")
+    def test_owner_reopens_unverified_submission_and_revokes_old_links(
+        self, workflow_objects, can_access, audit_events
+    ):
+        signup_id = uuid4()
+        revoked_tokens = SimpleNamespace(update=Mock())
+        token_queryset = SimpleNamespace(
+            filter=Mock(return_value=revoked_tokens)
+        )
+        locked = SimpleNamespace(
+            pk=signup_id,
+            signup_state=SignupWorkflow.SIGNUP_SUBMITTED,
+            email_state=SignupWorkflow.EMAIL_UNVERIFIED,
+            revision=4,
+            submitted_at=object(),
+            resume_tokens=token_queryset,
+            save=Mock(),
+        )
+        workflow_objects.select_for_update.return_value.get.return_value = locked
+        signup = SimpleNamespace(pk=signup_id)
+
+        reopened = reopen_signup_for_edit.__wrapped__(
+            signup, 4, session_key="owner-session"
+        )
+
+        self.assertIs(reopened, locked)
+        self.assertEqual(locked.signup_state, SignupWorkflow.SIGNUP_DRAFT)
+        self.assertIsNone(locked.submitted_at)
+        self.assertEqual(
+            token_queryset.filter.call_args.kwargs,
+            {"used_at__isnull": True, "revoked_at__isnull": True},
+        )
+        revoked_tokens.update.assert_called_once()
+        audit_events.create.assert_called_once()
+
+    @patch("rdrf.services.signup.can_access_draft", return_value=False)
+    @patch("rdrf.services.signup.SignupWorkflow.objects")
+    def test_unauthorized_request_cannot_reopen_submitted_signup(
+        self, workflow_objects, can_access
+    ):
+        signup = SimpleNamespace(pk=uuid4())
+        with self.assertRaises(PermissionDenied):
+            reopen_signup_for_edit.__wrapped__(
+                signup,
+                expected_revision=4,
+                session_key="not-the-owner",
+            )
+        can_access.assert_called_once()
+        workflow_objects.select_for_update.return_value.get.assert_called_once_with(
+            pk=signup.pk
+        )
+
+
+class SignupSubmissionTests(SimpleTestCase):
+    def setUp(self):
+        self.request = RequestFactory().post(
+            "/signup/continue/", REMOTE_ADDR="127.0.0.1"
+        )
+        self.request.user = AnonymousUser()
+        self.request.session = SimpleNamespace(session_key="synthetic-session")
+        self.signup = SimpleNamespace(
+            pk=uuid4(),
+            signup_state=SignupWorkflow.SIGNUP_DRAFT,
+            email_state=SignupWorkflow.EMAIL_UNVERIFIED,
+            revision=7,
+            payload={"contact": {"given_name": "Synthetic"}},
+            registry=SimpleNamespace(code="mnd"),
+        )
+
+    @patch("mnd.views.signup._render_step", return_value=HttpResponse("step"))
+    def test_verified_resume_returns_to_the_saved_draft_step(self, render_step):
+        self.signup.current_step = "diagnosis"
+        self.signup.payload_schema = PATIENT_SCHEMA
+        self.signup.initiating_role = SignupWorkflow.ROLE_PATIENT
+        request = RequestFactory().get("/signup/continue/")
+
+        response = continue_signup(request, self.signup)
+
+        self.assertEqual(response.status_code, 200)
+        render_step.assert_called_once_with(
+            request, self.signup, "diagnosis"
+        )
+
+    @patch(
+        "mnd.views.signup._render_step",
+        return_value=HttpResponse("verified"),
+    )
+    def test_verified_submitted_resume_stops_at_status(self, render_step):
+        self.signup.signup_state = SignupWorkflow.SIGNUP_SUBMITTED
+        self.signup.email_state = SignupWorkflow.EMAIL_VERIFIED
+        self.signup.payload_schema = PATIENT_SCHEMA
+        self.signup.initiating_role = SignupWorkflow.ROLE_PATIENT
+        request = RequestFactory().get("/signup/continue/")
+
+        response = continue_signup(request, self.signup)
+
+        self.assertEqual(response.status_code, 200)
+        render_step.assert_called_once_with(
+            request, self.signup, "verified"
+        )
+
+    @patch("mnd.views.signup._render_step", return_value=HttpResponse("pending"))
+    @patch("mnd.views.signup._send_verification_email", return_value=True)
+    @patch("mnd.views.signup.transition_signup")
+    @patch("mnd.views.signup.update_signup_payload")
+    @patch("mnd.views.signup._consent_is_current", return_value=True)
+    @patch("mnd.views.signup._first_incomplete_step", return_value=None)
+    @patch("mnd.views.signup._validate_payload")
+    @patch("mnd.views.signup.transaction.atomic", return_value=nullcontext())
+    def test_submit_renders_pending_from_transitioned_signup_and_sends_verification(
+        self,
+        atomic,
+        validate_payload,
+        incomplete,
+        consent_valid,
+        update,
+        transition,
+        send_email,
+        render,
+    ):
+        updated = SimpleNamespace(
+            pk=self.signup.pk,
+            signup_state=SignupWorkflow.SIGNUP_DRAFT,
+            email_state=SignupWorkflow.EMAIL_UNVERIFIED,
+            revision=8,
+            payload=self.signup.payload,
+            registry=self.signup.registry,
+            contact_email="synthetic@example.com",
+            contact_surname="synthetic",
+            initiating_role=SignupWorkflow.ROLE_PATIENT,
+        )
+        update.return_value = updated
+
+        def mark_submitted(signup, *args, **kwargs):
+            signup.signup_state = SignupWorkflow.SIGNUP_SUBMITTED
+
+        transition.side_effect = mark_submitted
+
+        response = _submit_signup(self.request, self.signup, 7)
+
+        self.assertEqual(response.status_code, 200)
+        update.assert_called_once_with(
+            self.signup,
+            7,
+            self.signup.payload,
+            current_step="pending",
+            actor=None,
+            session_key="synthetic-session",
+        )
+        transition.assert_called_once_with(
+            updated,
+            SignupWorkflow.SIGNUP_SUBMITTED,
+            actor=None,
+            submitted=True,
+        )
+        send_email.assert_called_once_with(self.request, updated)
+        render.assert_called_once_with(
+            self.request,
+            updated,
+            "pending",
+            email_sent=True,
+            email_already_verified=False,
+            email_delivery_error=False,
+            status=200,
+        )
+
+    @patch("mnd.views.signup._send_verification_email")
+    @patch("mnd.views.signup.transition_signup")
+    @patch("mnd.views.signup.update_signup_payload")
+    @patch("mnd.views.signup._consent_is_current", return_value=False)
+    @patch("mnd.views.signup._first_incomplete_step", return_value=None)
+    @patch("mnd.views.signup._validate_payload")
+    def test_submit_requires_current_valid_consent_before_transition(
+        self, validate_payload, incomplete, consent_valid, update, transition, send
+    ):
+        response = _submit_signup(self.request, self.signup, 7)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("?step=consent", response["Location"])
+        update.assert_not_called()
+        transition.assert_not_called()
+        send.assert_not_called()
+
+    @patch("mnd.views.signup._send_verification_email")
+    @patch("mnd.views.signup._render_step", return_value=HttpResponse("pending"))
+    @patch("mnd.views.signup.transition_signup")
+    @patch("mnd.views.signup.update_signup_payload")
+    @patch("mnd.views.signup._consent_is_current", return_value=True)
+    @patch("mnd.views.signup._first_incomplete_step", return_value=None)
+    @patch("mnd.views.signup._validate_payload")
+    @patch("mnd.views.signup.transaction.atomic", return_value=nullcontext())
+    def test_verified_email_does_not_send_a_second_confirmation(
+        self,
+        atomic,
+        validate_payload,
+        incomplete,
+        consent_valid,
+        update,
+        transition,
+        render,
+        send_email,
+    ):
+        self.signup.email_state = SignupWorkflow.EMAIL_VERIFIED
+        update.return_value = self.signup
+        response = _submit_signup(self.request, self.signup, 7)
+
+        self.assertEqual(response.status_code, 200)
+        send_email.assert_not_called()
+        self.assertTrue(
+            render.call_args.kwargs["email_already_verified"]
+        )
 
 
 @override_settings(
@@ -938,6 +1334,141 @@ class PatientDraftValidationTests(SimpleTestCase):
             neither.cleaned_data["other_option"],
         )
 
+    @override_settings(
+        TEMPLATES=[
+            {
+                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "OPTIONS": {
+                    "loaders": [
+                        (
+                            "django.template.loaders.locmem.Loader",
+                            {
+                                "signup/patient_base.html": (
+                                    "{% block extrahead %}{% endblock %}"
+                                    "{% block signup_content %}{% endblock %}"
+                                )
+                            },
+                        ),
+                        "django.template.loaders.app_directories.Loader",
+                    ]
+                },
+            }
+        ]
+    )
+    def test_consent_and_review_templates_use_configured_copy_and_actions(self):
+        question = SimpleNamespace(
+            code="IhaveRead",
+            question_label="I have read this synthetic information sheet.",
+            position=1,
+        )
+        section = SimpleNamespace(
+            code="1ReadPDF",
+            section_label="Synthetic participant information",
+            information_link="synthetic-consent.pdf",
+            information_text="<p>Configured synthetic consent details.</p>",
+            information_media="",
+            questions=ConsentSelectionFormTests.QuestionList([question]),
+        )
+        form = ConsentSelectionForm(sections=[section])
+        consent_name = ConsentSelectionForm.question_field_name(
+            section.code, question.code
+        )
+        common = {
+            "signup": SimpleNamespace(
+                pk=uuid4(),
+                signup_state=SignupWorkflow.SIGNUP_DRAFT,
+                email_state=SignupWorkflow.EMAIL_UNVERIFIED,
+                contact_email="synthetic@example.com",
+                revision=3,
+                payload={"contact": {}},
+            ),
+            "registry_code": "mnd",
+        }
+        consent_html = render_to_string(
+            "signup/patient_continue.html",
+            {
+                **common,
+                "step": "consent",
+                "form": form,
+                "consent_changed": False,
+                "consent_field_groups": [
+                    {
+                        "section": section,
+                        "fields": [(question, form[consent_name])],
+                    }
+                ],
+            },
+            request=self.request({}),
+        )
+        self.assertIn("Synthetic participant information", consent_html)
+        self.assertIn("Configured synthetic consent details.", consent_html)
+        self.assertIn(
+            "/static/docs/synthetic-consent.pdf", consent_html
+        )
+        self.assertIn("consent_1ReadPDF_IhaveRead", consent_html)
+        self.assertIn(
+            '<legend class="visually-hidden">How would you like to decide?</legend>',
+            consent_html,
+        )
+        self.assertNotIn("Your answers are saved with your signup.", consent_html)
+        self.assertNotIn("Approving answers, verifying an email address", consent_html)
+        self.assertNotIn("When you choose individual consents", consent_html)
+        self.assertRegex(
+            consent_html,
+            r'<label class="mnd-choice mnd-consent-option mnd-consent-option-all">'
+            r'<input type="radio" name="mode" value="all"',
+        )
+        self.assertRegex(
+            consent_html,
+            r'<label class="mnd-choice mnd-consent-option">'
+            r'<input type="radio" name="mode" value="individual"',
+        )
+
+        review_html = render_to_string(
+            "signup/patient_continue.html",
+            {
+                **common,
+                "step": "review",
+                "review_groups": [
+                    {
+                        "title": "Synthetic review section",
+                        "step": "details",
+                        "items": [
+                            {"label": "Synthetic answer", "value": "Synthetic value"}
+                        ],
+                    }
+                ],
+            },
+            request=self.request({}),
+        )
+        self.assertIn("Review your answers", review_html)
+        self.assertIn("Synthetic value", review_html)
+        self.assertIn("Submit answers", review_html)
+
+        pending_html = render_to_string(
+            "signup/patient_continue.html",
+            {
+                **common,
+                "step": "pending",
+                "email_sent": True,
+            },
+            request=self.request({}),
+        )
+        self.assertIn("A verification link has been sent", pending_html)
+        self.assertIn("Email verification confirms access", pending_html)
+        self.assertIn("No clinical record has been created", pending_html)
+
+        verified_html = render_to_string(
+            "signup/patient_continue.html",
+            {
+                **common,
+                "step": "verified",
+            },
+            request=self.request({}),
+        )
+        self.assertIn("Email address verified", verified_html)
+        self.assertIn("No clinical record or registry access has been created", verified_html)
+
     @patch("mnd.forms.signup.WorkingGroup.objects")
     def test_external_neurologist_option_is_listed_first(self, groups):
         manager = groups.filter.return_value
@@ -1045,6 +1576,21 @@ class PatientDraftValidationTests(SimpleTestCase):
                 self.request({"step": "details"}), self.signup.pk
             )
         save.assert_not_called()
+
+    @patch("mnd.views.signup._send_verification_email")
+    @patch("mnd.views.signup.can_access_draft", return_value=False)
+    @patch("mnd.views.signup.get_object_or_404")
+    def test_unauthorized_user_cannot_submit_or_request_verification(
+        self, get_signup, access, send_email
+    ):
+        get_signup.return_value = self.signup
+        for data in (
+            {"step": "review", "action": "submit", "revision": "1"},
+            {"step": "pending", "action": "resend", "revision": "1"},
+        ):
+            with self.subTest(data=data), self.assertRaises(PermissionDenied):
+                patient_continue_endpoint(self.request(data), self.signup.pk)
+        send_email.assert_not_called()
 
     @patch("mnd.views.signup.update_signup_payload")
     @patch("mnd.views.signup.can_access_draft", return_value=True)

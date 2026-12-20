@@ -187,6 +187,19 @@
   accent-color: var(--mnd-blue);
 }
 
+.mnd-theme .mnd-consent-option {
+  margin: 0.5rem 0;
+}
+
+.mnd-theme .mnd-consent-option-all {
+  padding: 1rem;
+  border: 2px solid #2254a0;
+  background-color: #e8f1ff;
+  color: #173d78;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
 .mnd-theme .mnd-choice input:checked + span {
   font-weight: 700;
 }

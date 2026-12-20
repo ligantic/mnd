@@ -1,8 +1,15 @@
+import hashlib
+import json
+import logging
+import smtplib
+from contextlib import nullcontext
+
 from csp.decorators import csp_update
 from django import forms
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -19,6 +26,9 @@ from rdrf.services.signup import (
     can_access_draft,
     create_signup,
     normalize_email,
+    reopen_signup_for_edit,
+    request_resume,
+    transition_signup,
     update_signup_contact,
     update_signup_payload,
 )
@@ -34,7 +44,14 @@ from rdrf.views.signup import account_setup as core_account_setup
 from rdrf.views.signup import continue_signup as core_continue_signup
 from rdrf.views.signup import resume_link as core_resume_link
 
-from mnd.forms.signup import ClinicForm, MNDDetailsForm, PatientDetailsForm
+from mnd.forms.signup import (
+    ClinicForm,
+    ConsentSelectionForm,
+    MNDDetailsForm,
+    PatientDetailsForm,
+)
+
+logger = logging.getLogger(__name__)
 
 PATIENT_SCHEMA = "mnd.patient.v1"
 STEP_FORMS = {
@@ -42,7 +59,16 @@ STEP_FORMS = {
     "diagnosis": MNDDetailsForm,
     "clinic": ClinicForm,
 }
-STEPS = ("contact", "details", "diagnosis", "clinic", "pending")
+STEPS = (
+    "contact",
+    "details",
+    "diagnosis",
+    "clinic",
+    "consent",
+    "review",
+    "pending",
+    "verified",
+)
 
 
 class PatientContactForm(forms.Form):
@@ -174,7 +200,11 @@ def _supported_signup(signup):
         signup.registry.code == "mnd"
         and signup.initiating_role == SignupWorkflow.ROLE_PATIENT
         and signup.payload_schema == PATIENT_SCHEMA
-        and signup.signup_state == SignupWorkflow.SIGNUP_DRAFT
+        and signup.signup_state
+        in (
+            SignupWorkflow.SIGNUP_DRAFT,
+            SignupWorkflow.SIGNUP_SUBMITTED,
+        )
     )
 
 
@@ -224,8 +254,290 @@ def _step_form(step, signup, data=None, partial=False, initial=None):
     return STEP_FORMS[step](data=data, initial=initial, **kwargs)
 
 
+def _consent_sections(signup):
+    return list(
+        signup.registry.consent_sections.prefetch_related("questions")
+        .all()
+        .order_by("code")
+    )
+
+
+def _consent_version(sections):
+    definition = [
+        {
+            "code": section.code,
+            "label": section.section_label,
+            "information_link": section.information_link,
+            "information_text": section.information_text,
+            "information_media": section.information_media,
+            "validation_rule": section.validation_rule,
+            "questions": [
+                {
+                    "code": question.code,
+                    "label": question.question_label,
+                    "position": question.position,
+                }
+                for question in section.questions.all().order_by("position")
+            ],
+        }
+        for section in sections
+    ]
+    serialized = json.dumps(
+        definition, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _consent_form(signup, data=None, require_valid=False):
+    sections = _consent_sections(signup)
+    if not sections or not any(
+        section.questions.exists() for section in sections
+    ):
+        raise ValidationError(
+            _("Consent information is unavailable. Please contact support.")
+        )
+    saved = signup.payload.get("consent", {})
+    initial = {}
+    if isinstance(saved, dict):
+        initial["mode"] = saved.get("mode", "")
+        answers = saved.get("answers", {})
+        if isinstance(answers, dict):
+            for section in sections:
+                section_answers = answers.get(section.code, {})
+                if isinstance(section_answers, dict):
+                    for question in section.questions.all():
+                        name = ConsentSelectionForm.question_field_name(
+                            section.code, question.code
+                        )
+                        if question.code in section_answers:
+                            initial[name] = section_answers[question.code]
+    return (
+        ConsentSelectionForm(
+            data=data,
+            sections=sections,
+            initial=initial,
+            require_valid=require_valid,
+        ),
+        sections,
+        _consent_version(sections),
+    )
+
+
+def _consent_is_current(signup, payload):
+    consent = payload.get("consent")
+    if not isinstance(consent, dict):
+        return False
+    _, sections, version = _consent_form(signup)
+    if consent.get("version") != version:
+        return False
+    answers = consent.get("answers")
+    if not isinstance(answers, dict) or set(answers) != {
+        section.code for section in sections
+    }:
+        return False
+    for section in sections:
+        section_answers = answers.get(section.code)
+        questions = list(section.questions.all())
+        if (
+            not isinstance(section_answers, dict)
+            or set(section_answers) != {question.code for question in questions}
+            or any(
+                type(section_answers[question.code]) is not bool
+                for question in questions
+            )
+        ):
+            return False
+        if not section.is_valid(section_answers):
+            return False
+    mode = consent.get("mode")
+    if mode == ConsentSelectionForm.CONSENT_ALL and any(
+        not answer
+        for section_answers in answers.values()
+        for answer in section_answers.values()
+    ):
+        return False
+    return mode in (
+        ConsentSelectionForm.CONSENT_ALL,
+        ConsentSelectionForm.CONSENT_INDIVIDUAL,
+    )
+
+
+def _partial_date(values, prefix):
+    parts = (
+        values.get(prefix + "_day"),
+        values.get(prefix + "_month"),
+        values.get(prefix + "_year"),
+    )
+    if not any(value is not None and value != "" for value in parts):
+        return _("Not answered")
+    formatted = []
+    for index, value in enumerate(parts):
+        if value is None or value == "":
+            formatted.append(("DD", "MM", "YYYY")[index])
+        elif index < 2:
+            formatted.append(f"{int(value):02d}")
+        else:
+            formatted.append(str(value))
+    return "/".join(formatted)
+
+
+def _choice_label(field, value):
+    if not value:
+        return _("Not answered")
+    return dict((str(key), label) for key, label in field.choices).get(
+        str(value), _("Not answered")
+    )
+
+
+def _review_groups(signup):
+    payload = signup.payload
+    contact = payload.get("contact", {})
+    details = payload.get("details", {})
+    diagnosis = payload.get("diagnosis", {})
+    clinic = payload.get("clinic", {})
+    details_form = _step_form("details", signup, initial=details, partial=True)
+    diagnosis_form = _step_form(
+        "diagnosis", signup, initial=diagnosis, partial=True
+    )
+    clinic_form = _step_form("clinic", signup, initial=clinic, partial=True)
+
+    def item(label, value):
+        return {"label": label, "value": value or _("Not answered")}
+
+    def selected_labels(field, values):
+        labels = dict((str(key), label) for key, label in field.choices)
+        selected = [
+            labels[str(value)]
+            for value in values
+            if str(value) in labels
+        ]
+        return ", ".join(selected) or _("Not answered")
+
+    groups = [
+        {
+            "title": _("Contact information"),
+            "step": "contact",
+            "items": [
+                item(_("Given name"), contact.get("given_name")),
+                item(_("Surname"), contact.get("surname")),
+                item(_("Email address"), signup.contact_email),
+                item(_("Phone number"), contact.get("phone")),
+            ],
+        },
+        {
+            "title": _("Participant details"),
+            "step": "details",
+            "items": [
+                item(_("Date of birth"), _partial_date(details, "dob")),
+                item(_("Postcode"), details.get("postcode")),
+                item(
+                    details_form.fields["sex"].label,
+                    _choice_label(
+                        details_form.fields["sex"], details.get("sex")
+                    ),
+                ),
+                item(
+                    details_form.fields["indigenous"].label,
+                    _choice_label(
+                        details_form.fields["indigenous"],
+                        details.get("indigenous"),
+                    ),
+                ),
+            ],
+        },
+        {
+            "title": _("MND details"),
+            "step": "diagnosis",
+            "items": [
+                item(
+                    _("Date MND confirmed"),
+                    _partial_date(diagnosis, "diagnosis"),
+                ),
+                item(
+                    diagnosis_form.fields["diagnosis_type"].label,
+                    _choice_label(
+                        diagnosis_form.fields["diagnosis_type"],
+                        diagnosis.get("diagnosis_type"),
+                    )
+                    + (
+                        f" — {diagnosis['diagnosis_other']}"
+                        if diagnosis.get("diagnosis_other")
+                        else ""
+                    ),
+                ),
+                item(
+                    _("Date of symptom onset"),
+                    _partial_date(diagnosis, "onset"),
+                ),
+                item(
+                    diagnosis_form.fields["onset_site"].label,
+                    _choice_label(
+                        diagnosis_form.fields["onset_site"],
+                        diagnosis.get("onset_site"),
+                    )
+                    + (
+                        f" — {diagnosis['onset_other']}"
+                        if diagnosis.get("onset_other")
+                        else ""
+                    ),
+                ),
+            ],
+        },
+        {
+            "title": _("Clinic"),
+            "step": "clinic",
+            "items": [
+                item(
+                    clinic_form.fields["clinics"].label,
+                    selected_labels(
+                        clinic_form.fields["clinics"],
+                        clinic.get("clinics", []),
+                    ),
+                ),
+                item(
+                    clinic_form.fields["other_option"].label,
+                    _choice_label(
+                        clinic_form.fields["other_option"],
+                        clinic.get("other_option"),
+                    ),
+                ),
+                item(
+                    clinic_form.fields["physician"].label,
+                    clinic.get("physician"),
+                ),
+            ],
+        },
+    ]
+    consent = payload.get("consent", {})
+    consent_answers = consent.get("answers", {})
+    for section in _consent_sections(signup):
+        section_answers = consent_answers.get(section.code, {})
+        groups.append(
+            {
+                "title": section.section_label,
+                "step": "consent",
+                "items": [
+                    item(
+                        question.question_label,
+                        _("Agree")
+                        if section_answers.get(question.code) is True
+                        else _("Do not agree"),
+                    )
+                    for question in section.questions.all().order_by(
+                        "position"
+                    )
+                ],
+            }
+        )
+    return groups
+
+
 def _validate_payload(signup, payload):
-    if not isinstance(payload, dict) or set(payload) - {"contact", *STEP_FORMS}:
+    if not isinstance(payload, dict) or set(payload) - {
+        "contact",
+        *STEP_FORMS,
+        "consent",
+    }:
         raise ValidationError(
             _("This draft has an unsupported format. Please contact support.")
         )
@@ -264,6 +576,35 @@ def _validate_payload(signup, payload):
                     "Saved answers are invalid or their options have changed. Please contact support."
                 )
             )
+    consent = payload.get("consent")
+    if consent is not None:
+        if (
+            not isinstance(consent, dict)
+            or set(consent) != {"version", "mode", "answers"}
+            or not isinstance(consent.get("version"), str)
+            or len(consent["version"]) != 64
+            or consent.get("mode")
+            not in (
+                ConsentSelectionForm.CONSENT_ALL,
+                ConsentSelectionForm.CONSENT_INDIVIDUAL,
+            )
+            or not isinstance(consent.get("answers"), dict)
+        ):
+            raise ValidationError(
+                _("Saved consent choices are invalid. Please review them.")
+            )
+        for section_code, section_answers in consent["answers"].items():
+            if (
+                not isinstance(section_code, str)
+                or not isinstance(section_answers, dict)
+                or any(
+                    not isinstance(code, str) or type(answer) is not bool
+                    for code, answer in section_answers.items()
+                )
+            ):
+                raise ValidationError(
+                    _("Saved consent choices are invalid. Please review them.")
+                )
 
 
 @never_cache
@@ -283,9 +624,49 @@ def patient_continue_endpoint(request, signup_id):
             _("Registration is not yet available. Please contact support."),
             status=503,
         )
+    if (
+        signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
+        and signup.email_state == SignupWorkflow.EMAIL_VERIFIED
+    ):
+        return HttpResponse(
+            _("This registration is locked after email verification."),
+            status=409,
+        )
     step = request.POST.get("step")
     action = request.POST.get("action")
-    if step not in (*STEP_FORMS, "contact") or action not in (
+    if (step == "review" and action == "submit") or (
+        step == "pending" and action == "resend"
+    ):
+        try:
+            revision = int(request.POST.get("revision", ""))
+        except ValueError:
+            return HttpResponse(_("Invalid draft revision."), status=400)
+        if step == "pending":
+            if (
+                signup.signup_state != SignupWorkflow.SIGNUP_SUBMITTED
+                or signup.revision != revision
+            ):
+                return HttpResponse(
+                    _("Reload the saved registration before retrying."),
+                    status=409,
+                )
+            if signup.email_state == SignupWorkflow.EMAIL_VERIFIED:
+                sent = False
+                email_already_verified = True
+            else:
+                sent = _send_verification_email(request, signup)
+                email_already_verified = False
+            return _render_step(
+                request,
+                signup,
+                "pending",
+                email_sent=sent,
+                email_already_verified=email_already_verified,
+                email_delivery_error=not sent,
+                status=503 if not sent and not email_already_verified else 200,
+            )
+        return _submit_signup(request, signup, revision)
+    if step not in (*STEP_FORMS, "contact", "consent") or action not in (
         "continue",
         "save",
     ):
@@ -303,6 +684,8 @@ def patient_continue_endpoint(request, signup_id):
         revision = int(request.POST.get("revision", ""))
     except ValueError:
         return HttpResponse(_("Invalid draft revision."), status=400)
+    sections = []
+    consent_version = None
     try:
         if not isinstance(signup.payload, dict):
             raise ValidationError(
@@ -310,11 +693,18 @@ def patient_continue_endpoint(request, signup_id):
                     "This draft has an unsupported format. Please contact support."
                 )
             )
+        _validate_payload(signup, signup.payload)
         if step == "contact":
             form = PatientContactForm(
                 request.POST,
                 check_existing=True,
                 existing_email=signup.contact_email,
+            )
+        elif step == "consent":
+            form, sections, consent_version = _consent_form(
+                signup,
+                request.POST,
+                require_valid=action == "continue",
             )
         else:
             form = _step_form(
@@ -334,21 +724,45 @@ def patient_continue_endpoint(request, signup_id):
                     "surname": values["surname"],
                     "phone": values["phone"],
                 }
-            payload = {**signup.payload, step: values}
-            _validate_payload(signup, payload)
-            if action == "continue" and step == "clinic":
-                for prior in ("details", "diagnosis"):
-                    prior_form = _step_form(
-                        prior, signup, payload.get(prior, {})
+            if step == "consent":
+                if (
+                    not isinstance(form, ConsentSelectionForm)
+                    or consent_version is None
+                ):
+                    raise ValidationError(
+                        _("Consent information is unavailable.")
                     )
-                    if not prior_form.is_valid():
-                        form.add_error(
-                            None,
-                            _(
-                                "Complete the required fields in the earlier steps before continuing."
-                            ),
+                payload = dict(signup.payload)
+                consent = form.to_payload(consent_version)
+                if consent is not None:
+                    payload["consent"] = consent
+            else:
+                payload = {**signup.payload, step: values}
+            _validate_payload(signup, payload)
+            if action == "continue" and step in ("clinic", "consent"):
+                incomplete = _first_incomplete_step(signup, payload)
+                if incomplete:
+                    form.add_error(
+                        None,
+                        _(
+                            "Complete the required fields in the %(step)s step before continuing."
                         )
-                        break
+                        % {"step": incomplete},
+                    )
+            if (
+                action == "continue"
+                and step == "consent"
+                and (
+                    consent_version is None
+                    or
+                    not isinstance(payload.get("consent"), dict)
+                    or payload["consent"].get("version") != consent_version
+                )
+            ):
+                form.add_error(
+                    None,
+                    _("Please review and save the current consent choices."),
+                )
             if not form.errors:
                 next_step = (
                     STEPS[STEPS.index(step) + 1]
@@ -362,17 +776,32 @@ def patient_continue_endpoint(request, signup_id):
                     else None,
                     "session_key": request.session.session_key,
                 }
-                if step == "contact":
-                    update_signup_contact(
-                        signup,
-                        revision,
-                        form.cleaned_data["email"],
-                        form.cleaned_data["surname"],
-                        payload,
-                        **kwargs,
-                    )
-                else:
-                    update_signup_payload(signup, revision, payload, **kwargs)
+                edit_transaction = (
+                    transaction.atomic()
+                    if signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
+                    else nullcontext()
+                )
+                with edit_transaction:
+                    if signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED:
+                        reopen_signup_for_edit(
+                            signup,
+                            revision,
+                            session_key=request.session.session_key,
+                            actor=kwargs["actor"],
+                        )
+                    if step == "contact":
+                        update_signup_contact(
+                            signup,
+                            revision,
+                            form.cleaned_data["email"],
+                            form.cleaned_data["surname"],
+                            payload,
+                            **kwargs,
+                        )
+                    else:
+                        update_signup_payload(
+                            signup, revision, payload, **kwargs
+                        )
                 url = reverse("signup_continue", args=[signup.pk])
                 return redirect(
                     f"{url}?step={next_step}"
@@ -390,16 +819,163 @@ def patient_continue_endpoint(request, signup_id):
             },
             status=409,
         )
-    return _render_step(request, signup, step, form=form)
+    return _render_step(
+        request,
+        signup,
+        step,
+        form=form,
+        consent_sections=sections if step == "consent" else None,
+        consent_changed=(
+            step == "consent"
+            and isinstance(signup.payload.get("consent"), dict)
+            and signup.payload["consent"].get("version") != consent_version
+        ),
+    )
 
 
-def _render_step(request, signup, step, form=None):
+def _first_incomplete_step(signup, payload):
+    contact = PatientContactForm(
+        {**payload.get("contact", {}), "email": signup.contact_email}
+    )
+    if not contact.is_valid():
+        return "contact"
+    for step in ("details", "diagnosis"):
+        form = _step_form(step, signup, payload.get(step, {}))
+        if not form.is_valid():
+            return step
+    return None
+
+
+def _send_verification_email(request, signup):
+    try:
+        return request_resume(
+            signup.registry,
+            signup.initiating_role,
+            signup.contact_email,
+            signup.contact_surname,
+            request.META.get("REMOTE_ADDR", ""),
+            signup_id=signup.pk,
+        )
+    except (smtplib.SMTPException, OSError) as exc:
+        logger.error(
+            "Could not send signup verification email (%s)",
+            type(exc).__name__,
+        )
+        return False
+
+
+def _submit_signup(request, signup, revision):
+    if signup.signup_state != SignupWorkflow.SIGNUP_DRAFT:
+        return HttpResponse(
+            _("Edit the answers before submitting them again."), status=409
+        )
+    try:
+        _validate_payload(signup, signup.payload)
+        incomplete = _first_incomplete_step(signup, signup.payload)
+        if incomplete:
+            return redirect(
+                f"{reverse('signup_continue', args=[signup.pk])}"
+                f"?step={incomplete}"
+            )
+        if not _consent_is_current(signup, signup.payload):
+            return redirect(
+                f"{reverse('signup_continue', args=[signup.pk])}?step=consent"
+            )
+        with transaction.atomic():
+            updated = update_signup_payload(
+                signup,
+                revision,
+                signup.payload,
+                current_step="pending",
+                actor=request.user if request.user.is_authenticated else None,
+                session_key=request.session.session_key,
+            )
+            transition_signup(
+                updated,
+                SignupWorkflow.SIGNUP_SUBMITTED,
+                actor=request.user if request.user.is_authenticated else None,
+                submitted=True,
+            )
+    except ValidationError as exc:
+        return render(
+            request,
+            "signup/patient_continue.html",
+            {
+                "signup": signup,
+                "registry_code": signup.registry.code,
+                "step": "review",
+                "fatal_errors": exc.messages,
+            },
+            status=409,
+        )
+    if updated.email_state == SignupWorkflow.EMAIL_VERIFIED:
+        sent = False
+        email_already_verified = True
+    else:
+        sent = _send_verification_email(request, updated)
+        email_already_verified = False
+    return _render_step(
+        request,
+        updated,
+        "pending",
+        email_sent=sent,
+        email_already_verified=email_already_verified,
+        email_delivery_error=not sent and not email_already_verified,
+        status=503 if not sent and not email_already_verified else 200,
+    )
+
+
+def _render_step(
+    request,
+    signup,
+    step,
+    form=None,
+    consent_sections=None,
+    consent_changed=False,
+    email_sent=False,
+    email_already_verified=False,
+    email_delivery_error=False,
+    status=200,
+):
     if step not in STEPS:
         return HttpResponse(_("Invalid registration step."), status=400)
-    if step == "pending" and signup.current_step != "pending":
+    if step == "pending" and signup.signup_state != SignupWorkflow.SIGNUP_SUBMITTED:
         return redirect(
-            f"{reverse('signup_continue', args=[signup.pk])}?step=details"
+            f"{reverse('signup_continue', args=[signup.pk])}?step=consent"
         )
+    if step == "verified" and not (
+        signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
+        and signup.email_state == SignupWorkflow.EMAIL_VERIFIED
+    ):
+        return redirect(
+            f"{reverse('signup_continue', args=[signup.pk])}?step=pending"
+        )
+    if step == "review":
+        try:
+            consent_current = _consent_is_current(
+                signup, signup.payload
+            )
+            incomplete = _first_incomplete_step(signup, signup.payload)
+        except ValidationError as exc:
+            return render(
+                request,
+                "signup/patient_continue.html",
+                {
+                    "signup": signup,
+                    "registry_code": signup.registry.code,
+                    "step": step,
+                    "fatal_errors": exc.messages,
+                },
+                status=503,
+            )
+        if not consent_current:
+            return redirect(
+                f"{reverse('signup_continue', args=[signup.pk])}?step=consent"
+            )
+        if incomplete:
+            return redirect(
+                f"{reverse('signup_continue', args=[signup.pk])}?step={incomplete}"
+            )
     if form is None and step == "contact" and not signup.initiating_user_id:
         form = PatientContactForm(
             initial={
@@ -409,6 +985,25 @@ def _render_step(request, signup, step, form=None):
             check_existing=True,
             existing_email=signup.contact_email,
         )
+    if form is None and step == "consent":
+        try:
+            form, consent_sections, version = _consent_form(signup)
+            consent_changed = (
+                isinstance(signup.payload.get("consent"), dict)
+                and signup.payload["consent"].get("version") != version
+            )
+        except ValidationError as exc:
+            return render(
+                request,
+                "signup/patient_continue.html",
+                {
+                    "signup": signup,
+                    "registry_code": signup.registry.code,
+                    "step": step,
+                    "fatal_errors": exc.messages,
+                },
+                status=503,
+            )
     if form is None and step in STEP_FORMS:
         try:
             form = _step_form(
@@ -421,6 +1016,47 @@ def _render_step(request, signup, step, form=None):
                 {"signup": signup, "step": step, "fatal_errors": exc.messages},
                 status=503,
             )
+    try:
+        review_groups = _review_groups(signup) if step == "review" else []
+    except ValidationError as exc:
+        return render(
+            request,
+            "signup/patient_continue.html",
+            {
+                "signup": signup,
+                "registry_code": signup.registry.code,
+                "step": step,
+                "fatal_errors": exc.messages,
+            },
+            status=503,
+        )
+    if step == "consent":
+        if (
+            not isinstance(form, ConsentSelectionForm)
+            or consent_sections is None
+        ):
+            raise ValidationError(_("Consent information is unavailable."))
+        consent_field_groups = [
+            {
+                "section": section,
+                "fields": [
+                    (
+                        question,
+                        form[
+                            ConsentSelectionForm.question_field_name(
+                                section.code, question.code
+                            )
+                        ],
+                    )
+                    for question in section.questions.all().order_by(
+                        "position"
+                    )
+                ],
+            }
+            for section in consent_sections
+        ]
+    else:
+        consent_field_groups = []
     index = STEPS.index(step)
     return render(
         request,
@@ -433,7 +1069,15 @@ def _render_step(request, signup, step, form=None):
             "steps": STEPS,
             "previous_step": STEPS[index - 1] if index else None,
             "saved": request.GET.get("saved") == "1",
+            "consent_sections": consent_sections,
+            "consent_field_groups": consent_field_groups,
+            "consent_changed": consent_changed,
+            "review_groups": review_groups,
+            "email_sent": email_sent or request.GET.get("sent") == "1",
+            "email_already_verified": email_already_verified,
+            "email_delivery_error": email_delivery_error,
         },
+        status=status,
     )
 
 
@@ -444,5 +1088,17 @@ def continue_signup(request, signup):
             _("Registration is not yet available. Please contact support."),
             status=503,
         )
-    step = request.GET.get("step") or signup.current_step or "details"
+    if (
+        signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
+        and signup.email_state == SignupWorkflow.EMAIL_VERIFIED
+    ):
+        return _render_step(request, signup, "verified")
+    step = request.GET.get("step")
+    if not step:
+        if signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED:
+            step = "pending"
+        elif signup.current_step == "pending":
+            step = "consent"
+        else:
+            step = signup.current_step or "details"
     return _render_step(request, signup, step)

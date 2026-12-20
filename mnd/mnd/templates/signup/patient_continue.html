@@ -5,16 +5,19 @@
   {{ block.super }}
   {% if step == "diagnosis" %}<script src="{% static 'js/signup-patient-details.js' %}" defer></script>{% endif %}
   {% if step == "clinic" %}<script src="{% static 'js/signup-clinic.js' %}" defer></script>{% endif %}
+  {% if step == "consent" %}<script src="{% static 'js/signup-consent.js' %}" defer></script>{% endif %}
 {% endblock %}
 
 {% block signup_content %}
 <nav class="mnd-step-nav d-flex flex-wrap gap-2 mb-3" aria-label="{% translate 'Registration steps' %}">
+  {% if step != "pending" and step != "verified" %}
   <a class="btn btn-outline-primary mnd-target" href="?step=contact" {% if step == "contact" %}aria-current="step"{% endif %}>1. {% translate "Contact information" %}</a>
   <a class="btn btn-outline-primary mnd-target" href="?step=details" {% if step == "details" %}aria-current="step"{% endif %}>2. {% translate "Participant details" %}</a>
   <a class="btn btn-outline-primary mnd-target" href="?step=diagnosis" {% if step == "diagnosis" %}aria-current="step"{% endif %}>3. {% translate "MND details" %}</a>
   <a class="btn btn-outline-primary mnd-target" href="?step=clinic" {% if step == "clinic" %}aria-current="step"{% endif %}>4. {% translate "Clinic" %}</a>
-  <span class="btn btn-outline-secondary disabled">5. {% translate "Consent" %}</span>
-  <span class="btn btn-outline-secondary disabled">6. {% translate "Review" %}</span>
+  <a class="btn btn-outline-primary mnd-target" href="?step=consent" {% if step == "consent" %}aria-current="step"{% endif %}>5. {% translate "Consent" %}</a>
+  <a class="btn btn-outline-primary mnd-target" href="?step=review" {% if step == "review" %}aria-current="step"{% endif %}>6. {% translate "Review" %}</a>
+  {% endif %}
 </nav>
 {% if fatal_errors %}
   <div class="alert alert-danger" role="alert">
@@ -36,11 +39,109 @@
   </section>
 {% elif step == "pending" %}
   <section class="mnd-surface">
-    <h2 class="h4">{% translate "Your answers are saved" %}</h2>
-    <p>{% translate "Consent and review are not yet available. Registration is not complete and no clinical record has been created." %}</p>
-    <a class="btn btn-outline-primary mnd-target" href="?step=clinic">{% translate "Back" %}</a>
-    <a class="btn btn-primary mnd-target" href="{% url 'signup_resume_request' registry_code 'patient' %}">{% translate "Request a resume link" %}</a>
+    <h2 class="h4">{% translate "Your answers have been submitted" %}</h2>
+    {% if email_sent %}
+      <div class="alert alert-success" role="status">{% blocktranslate with email=signup.contact_email %}A verification link has been sent to {{ email }}. Open it to verify your email address and continue.{% endblocktranslate %}</div>
+    {% elif email_already_verified %}
+      <div class="alert alert-info" role="status">{% translate "Your email address has already been verified." %}</div>
+    {% elif email_delivery_error %}
+      <div class="alert alert-danger" role="alert">{% translate "We could not send the verification email. Your answers remain saved. Try sending the email again or request a resume link later." %}</div>
+    {% else %}
+      <p>{% translate "Verify your email address to continue." %}</p>
+    {% endif %}
+    <p>{% translate "Email verification confirms access to this email address only. It is separate from consent and does not create an account, clinical record, or registry access." %}</p>
+    {% if signup.email_state != "verified" %}
+      <form method="post" action="{% url 'signup_continue' signup.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="step" value="pending">
+        <input type="hidden" name="action" value="resend">
+        <input type="hidden" name="revision" value="{{ signup.revision }}">
+        <button class="btn btn-primary mnd-target" type="submit">{% translate "Send verification email again" %}</button>
+      </form>
+      <a class="btn btn-outline-primary mnd-target mt-2" href="?step=review">{% translate "Review or edit submitted answers" %}</a>
+    {% endif %}
+    <p class="mt-3 mb-0">{% translate "Registration is not complete. No clinical record has been created." %}</p>
   </section>
+{% elif step == "verified" %}
+  <section class="mnd-surface">
+    <h2 class="h4">{% translate "Email address verified" %}</h2>
+    <div class="alert alert-success" role="status">{% translate "Your email address has been verified." %}</div>
+    <p>{% translate "Account creation and transfer of your signup information will be handled in a later step. No clinical record or registry access has been created." %}</p>
+  </section>
+{% elif step == "review" %}
+  {% if signup.signup_state == "submitted" %}
+    <div class="alert alert-info" role="status">{% translate "Your answers have been submitted. If you edit them before email verification, you will need to review and submit them again." %}</div>
+  {% endif %}
+  <section class="mnd-surface">
+    <h2 class="h4">{% translate "Review your answers" %}</h2>
+    <p>{% translate "Check your answers. You can edit any section before submitting." %}</p>
+    {% for group in review_groups %}
+      <h3 class="h5 mt-4">{{ group.title }} <a class="btn btn-link btn-sm mnd-target" href="?step={{ group.step }}">{% translate "Edit" %}</a></h3>
+      <dl class="row">
+        {% for item in group.items %}
+          <dt class="col-md-5">{{ item.label }}</dt><dd class="col-md-7">{{ item.value }}</dd>
+        {% endfor %}
+      </dl>
+    {% endfor %}
+    <p class="form-text">{% translate "These consent choices are saved with your signup. They are not yet linked to a patient record. Email verification is separate from consent." %}</p>
+  </section>
+  <div class="d-flex flex-wrap justify-content-between gap-2 mt-3">
+    <a class="btn btn-outline-primary mnd-target" href="?step=consent">{% translate "Back" %}</a>
+    {% if signup.signup_state != "submitted" %}
+      <form method="post" action="{% url 'signup_continue' signup.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="step" value="review">
+        <input type="hidden" name="action" value="submit">
+        <input type="hidden" name="revision" value="{{ signup.revision }}">
+        <button class="btn btn-primary mnd-target" type="submit">{% translate "Submit answers" %}</button>
+      </form>
+    {% endif %}
+  </div>
+{% elif step == "consent" %}
+  <form method="post" action="{% url 'signup_continue' signup.pk %}">
+    {% csrf_token %}
+    <input type="hidden" name="step" value="consent">
+    <input type="hidden" name="revision" value="{{ signup.revision }}">
+    {% if consent_changed %}
+      <div class="alert alert-warning" role="alert">{% translate "The consent information has changed since you saved your choices. Review it and choose again." %}</div>
+    {% endif %}
+    <section class="mnd-surface">
+      <h2 class="h4">{% translate "Participation and consent" %}</h2>
+      {% if form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+      <fieldset class="mb-4">
+        <legend class="visually-hidden">{{ form.mode.label }}</legend>
+        {% for option in form.mode %}
+          <label class="mnd-choice mnd-consent-option{% if option.data.value == 'all' %} mnd-consent-option-all{% endif %}">{{ option.tag }}<span>{{ option.choice_label }}</span></label>
+        {% endfor %}
+        {% if form.mode.errors %}<div class="invalid-feedback d-block" role="alert">{{ form.mode.errors }}</div>{% endif %}
+      </fieldset>
+      {% for group in consent_field_groups %}
+        <section class="mb-4">
+          <h3 class="h5">{{ group.section.section_label }}</h3>
+          {% if group.section.information_link %}
+            {% with document_path="docs/"|add:group.section.information_link %}
+              <p><a href="{% static document_path %}" target="_blank" rel="noopener noreferrer">{% translate "Download or print a copy of this information to keep" %}</a></p>
+            {% endwith %}
+          {% endif %}
+          {% if group.section.information_text %}<div class="mb-3">{{ group.section.information_text|safe }}</div>{% endif %}
+          {% if group.section.information_media %}<div class="mb-3">{{ group.section.information_media|safe }}</div>{% endif %}
+          {% for question, field in group.fields %}
+            <label class="mnd-check-option">
+              {{ field }}<span>{{ question.question_label }}</span>
+            </label>
+            {% if field.errors %}<div class="invalid-feedback d-block" role="alert">{{ field.errors }}</div>{% endif %}
+          {% endfor %}
+        </section>
+      {% endfor %}
+    </section>
+    <div class="d-flex flex-wrap justify-content-between gap-2 mt-3">
+      <a class="btn btn-outline-primary mnd-target" href="?step=clinic">{% translate "Back" %}</a>
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-outline-primary mnd-target" name="action" value="save">{% translate "Save and continue later" %}</button>
+        <button class="btn mnd-btn-forward mnd-target" name="action" value="continue">{% translate "Continue to review" %}</button>
+      </div>
+    </div>
+  </form>
 {% else %}
   {% if saved %}
     <div class="alert alert-success" role="status">{% translate "Your answers are saved. To continue in another browser session, request a link using your email address and surname." %}
@@ -53,6 +154,7 @@
     <input type="hidden" name="revision" value="{{ signup.revision }}">
     {% if step == "clinic" %}<input type="hidden" name="other_option_touched" value="{{ request.POST.other_option_touched|default:'0' }}">{% endif %}
     <section class="mnd-surface">
+      {% if signup.signup_state == "submitted" %}<div class="alert alert-info" role="status">{% translate "Editing these answers will return your submission to draft. You will need to review and submit it again." %}</div>{% endif %}
       {% if step == "contact" %}<h2 class="h4">{% translate "Contact Information" %}</h2><p>{% translate "If you change your email address, you will need to verify the new address before account setup." %}</p>
       {% elif step == "details" %}<h2 class="h4">{% translate "Participant Details" %}</h2>
       {% elif step == "diagnosis" %}<h2 class="h4">{% translate "MND Details" %}</h2><p class="text-muted">{% translate "These are participant-reported details. Diagnosis year is required; if you're unsure about other details, leave them blank." %}</p>
