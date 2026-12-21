@@ -1,13 +1,20 @@
+import csv
+import io
 from contextlib import nullcontext
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import yaml
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import AnonymousUser
+from django.contrib.auth.models import AnonymousUser, Group
 from django.core import mail
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import OperationalError
 from django.http import HttpResponse
 from django.template.loader import render_to_string
 from django.test import (
@@ -18,12 +25,22 @@ from django.test import (
     override_settings,
 )
 from django.urls import reverse
+from django_otp.plugins.otp_totp.models import TOTPDevice
+from graphene.test import Client as GraphQLClient
 from rdrf.helpers.registry_features import RegistryFeatures
+from rdrf.helpers.utils import mongo_key
 from rdrf.models.definition.models import (
     CDEPermittedValue,
     CDEPermittedValueGroup,
+    ClinicalData,
     CommonDataElement,
+    ConsentQuestion,
+    ConsentSection,
+    ContextFormGroup,
+    ContextFormGroupItem,
     Registry,
+    RegistryForm,
+    Section,
 )
 from rdrf.models.workflow_models import SignupWorkflow
 from rdrf.services.signup import (
@@ -33,8 +50,14 @@ from rdrf.services.signup import (
     issue_resume_token,
     reopen_signup_for_edit,
     request_resume,
+    signup_requiring_onboarding,
+    transition_signup,
 )
 from registry.groups.models import WorkingGroup, WorkingGroupType
+from registry.patients.models import AddressType, ConsentValue, Patient
+from report.models import ReportCdeHeadingFormat, ReportDesign
+from report.report_builder import ReportBuilder
+from report.schema import create_dynamic_schema
 
 from mnd.forms.signup import (
     ClinicForm,
@@ -42,9 +65,17 @@ from mnd.forms.signup import (
     MNDDetailsForm,
     PatientDetailsForm,
 )
+from mnd.signup_finalisation import (
+    REPORT_CDES,
+    REPORT_CONTEXT,
+    REPORT_FORM,
+    REPORT_SECTION,
+)
+from mnd.views import signup as signup_views
 from mnd.views.signup import (
     PATIENT_SCHEMA,
     PatientContactForm,
+    _consent_version,
     _submit_signup,
     continue_signup,
     patient_continue_endpoint,
@@ -236,6 +267,7 @@ class SignupReopenSecurityTests(SimpleTestCase):
             pk=signup_id,
             signup_state=SignupWorkflow.SIGNUP_SUBMITTED,
             email_state=SignupWorkflow.EMAIL_UNVERIFIED,
+            initiating_user_id=None,
             revision=4,
             submitted_at=object(),
             resume_tokens=token_queryset,
@@ -257,6 +289,33 @@ class SignupReopenSecurityTests(SimpleTestCase):
         )
         revoked_tokens.update.assert_called_once()
         audit_events.create.assert_called_once()
+
+    @patch("rdrf.services.signup.SignupAuditEvent.objects")
+    @patch("rdrf.services.signup.can_access_draft", return_value=True)
+    @patch("rdrf.services.signup.SignupWorkflow.objects")
+    def test_verified_submission_can_only_reopen_before_account_creation(
+        self, workflow_objects, can_access, audit_events
+    ):
+        locked = SimpleNamespace(
+            signup_state=SignupWorkflow.SIGNUP_SUBMITTED,
+            email_state=SignupWorkflow.EMAIL_VERIFIED,
+            initiating_user_id=None,
+            revision=4,
+            submitted_at=object(),
+            resume_tokens=Mock(),
+            save=Mock(),
+        )
+        workflow_objects.select_for_update.return_value.get.return_value = locked
+        signup = SimpleNamespace(pk=uuid4())
+        with self.assertRaises(ValidationError):
+            reopen_signup_for_edit.__wrapped__(signup, 4)
+        reopen_signup_for_edit.__wrapped__(signup, 4, allow_verified=True)
+        self.assertEqual(locked.email_state, SignupWorkflow.EMAIL_VERIFIED)
+        self.assertEqual(locked.signup_state, SignupWorkflow.SIGNUP_DRAFT)
+        locked.signup_state = SignupWorkflow.SIGNUP_SUBMITTED
+        locked.initiating_user_id = 1
+        with self.assertRaises(ValidationError):
+            reopen_signup_for_edit.__wrapped__(signup, 4, allow_verified=True)
 
     @patch("rdrf.services.signup.can_access_draft", return_value=False)
     @patch("rdrf.services.signup.SignupWorkflow.objects")
@@ -287,6 +346,7 @@ class SignupSubmissionTests(SimpleTestCase):
             pk=uuid4(),
             signup_state=SignupWorkflow.SIGNUP_DRAFT,
             email_state=SignupWorkflow.EMAIL_UNVERIFIED,
+            initiating_user_id=None,
             revision=7,
             payload={"contact": {"given_name": "Synthetic"}},
             registry=SimpleNamespace(code="mnd"),
@@ -323,6 +383,21 @@ class SignupSubmissionTests(SimpleTestCase):
         render_step.assert_called_once_with(
             request, self.signup, "verified"
         )
+
+    @patch("mnd.views.signup._render_step", return_value=HttpResponse("review"))
+    def test_verified_submission_can_be_reviewed_before_account_creation(
+        self, render_step
+    ):
+        self.signup.signup_state = SignupWorkflow.SIGNUP_SUBMITTED
+        self.signup.email_state = SignupWorkflow.EMAIL_VERIFIED
+        self.signup.payload_schema = PATIENT_SCHEMA
+        self.signup.initiating_role = SignupWorkflow.ROLE_PATIENT
+        request = RequestFactory().get("/signup/continue/?step=review")
+
+        response = continue_signup(request, self.signup)
+
+        self.assertEqual(response.status_code, 200)
+        render_step.assert_called_once_with(request, self.signup, "review")
 
     @patch("mnd.views.signup._render_step", return_value=HttpResponse("pending"))
     @patch("mnd.views.signup._send_verification_email", return_value=True)
@@ -930,12 +1005,613 @@ class PatientSignupTests(TestCase):
         self.assertEqual(
             signup.payload["clinic"]["other_option"], str(other.pk)
         )
-        self.assertEqual(signup.current_step, "pending")
+        self.assertEqual(signup.current_step, "consent")
         self.assertEqual(signup.signup_state, SignupWorkflow.SIGNUP_DRAFT)
-        self.assertContains(
-            stranger.get(url), "no clinical record has been created"
+        section = ConsentSection.objects.create(
+            registry=self.registry, code="Synthetic", section_label="Synthetic"
         )
+        ConsentQuestion.objects.create(
+            section=section, code="Read", question_label="Read"
+        )
+        self.assertContains(stranger.get(url), "Participation and consent")
         self.assertEqual(stranger.post(url, clinic_data).status_code, 409)
+
+
+@override_settings(
+    SIGNUP_ACCESS_GATE_ENABLED=True,
+    ALLOWED_HOSTS=["testserver"],
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+)
+class PatientAccountCreationTests(TestCase):
+    databases = {"default", "clinical"}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        yaml_path = Path(__file__).resolve().parents[3] / "mnd.yaml"
+        with yaml_path.open() as source:
+            definitions = yaml.safe_load(source)
+        cls.report_cdes = [
+            cde for cde in definitions["cdes"] if cde["code"] in REPORT_CDES
+        ]
+
+    def setUp(self):
+        self.registry = Registry.objects.create(code="mnd")
+        self.registry.add_feature(RegistryFeatures.SIGNUP)
+        self.registry.add_feature(RegistryFeatures.CONTEXTS)
+        self.registry.save()
+        Group.objects.get_or_create(name="Patients")
+        AddressType.objects.get_or_create(type="Home")
+        self.assertEqual(
+            [cde["code"] for cde in self.report_cdes], list(REPORT_CDES)
+        )
+        for cde in self.report_cdes:
+            CommonDataElement.objects.create(**cde)
+        Section.objects.create(
+            code=REPORT_SECTION,
+            display_name="Signup Responses",
+            abbreviated_name="Signup Responses",
+            elements=",".join(REPORT_CDES),
+        )
+        report_form = RegistryForm.objects.create(
+            registry=self.registry,
+            name=REPORT_FORM,
+            abbreviated_name="Signup Responses",
+            sections=REPORT_SECTION,
+        )
+        superuser_only = Group.objects.create(name="Signup Responses Superuser Only")
+        report_form.groups_allowed.add(superuser_only)
+        context_group = ContextFormGroup.objects.create(
+            registry=self.registry,
+            code=REPORT_CONTEXT,
+            name="Signup Responses",
+            abbreviated_name="Signup Responses",
+        )
+        ContextFormGroupItem.objects.create(
+            context_form_group=context_group, registry_form=report_form
+        )
+        for code in ("MNDDiagnosis", "mndregionbegan"):
+            group = CDEPermittedValueGroup.objects.create(code=f"test{code}")
+            CDEPermittedValue.objects.create(
+                pv_group=group, code="synthetic", value="Synthetic"
+            )
+            CommonDataElement.objects.create(
+                code=code, name=code, abbreviated_name=code, pv_group=group
+            )
+        clinic_type = WorkingGroupType.objects.create(name="MND Clinic")
+        other_type = WorkingGroupType.objects.create(name="Other")
+        self.clinic = WorkingGroup.objects.create(
+            name="Synthetic clinic", type=clinic_type, registry=self.registry
+        )
+        WorkingGroup.objects.create(
+            name="Synthetic other", type=other_type, registry=self.registry
+        )
+        section = ConsentSection.objects.create(
+            registry=self.registry,
+            code="Synthetic",
+            section_label="Synthetic consent",
+            validation_rule="Read",
+        )
+        self.read = ConsentQuestion.objects.create(
+            section=section, code="Read", question_label="Read", position=1
+        )
+        self.optional = ConsentQuestion.objects.create(
+            section=section, code="Optional", question_label="Optional", position=2
+        )
+        session = self.client.session
+        session.save()
+        self.signup = create_signup(
+            self.registry,
+            "patient",
+            "synthetic@example.com",
+            "Example",
+            PATIENT_SCHEMA,
+            original_session_key=session.session_key,
+            payload={
+                "contact": {
+                    "given_name": "Synthetic",
+                    "surname": "Example",
+                    "phone": "",
+                },
+                "details": {
+                    "dob_day": 2,
+                    "dob_month": 1,
+                    "dob_year": 2000,
+                    "sex": "2",
+                    "postcode": "4000",
+                    "indigenous": "prefer_not",
+                },
+                "diagnosis": {
+                    "diagnosis_year": 2020,
+                    "diagnosis_month": 3,
+                    "diagnosis_type": "synthetic",
+                    "onset_year": 2019,
+                    "onset_site": "synthetic",
+                },
+                "clinic": {
+                    "clinics": [str(self.clinic.pk)],
+                    "other_option": "none",
+                    "physician": "Synthetic physician",
+                },
+                "consent": {
+                    "mode": "individual",
+                    "version": _consent_version([section]),
+                    "answers": {
+                        "Synthetic": {"Read": True, "Optional": False}
+                    },
+                },
+            },
+        )
+        transition_signup(
+            self.signup, SignupWorkflow.SIGNUP_SUBMITTED, submitted=True
+        )
+        self.setup_url = reverse("signup_account_setup", args=[self.signup.pk])
+
+    def verify_email(self):
+        token = issue_resume_token(self.signup)
+        self.client.post(
+            reverse("signup_resume_link", args=[self.signup.pk]),
+            {"token": token},
+        )
+        self.signup.refresh_from_db()
+
+    def setup_data(self, revision=None):
+        return {
+            "revision": self.signup.revision if revision is None else revision,
+            "new_password1": "Purple!Door52",
+            "new_password2": "Purple!Door52",
+        }
+
+    def test_verified_submission_creates_patient_and_consent_records(self):
+        self.assertEqual(
+            self.client.post(self.setup_url, self.setup_data()).status_code, 403
+        )
+        self.verify_email()
+        self.assertContains(self.client.get(self.setup_url), "Set up your account")
+        self.assertEqual(
+            Client().post(self.setup_url, self.setup_data()).status_code, 403
+        )
+
+        original_session_key = self.client.session.session_key
+        response = self.client.post(self.setup_url, self.setup_data())
+
+        self.assertRedirects(
+            response, reverse("login_router"), fetch_redirect_response=False
+        )
+        self.signup.refresh_from_db()
+        account = self.signup.initiating_user
+        self.assertEqual(int(self.client.session["_auth_user_id"]), account.pk)
+        self.assertNotEqual(self.client.session.session_key, original_session_key)
+        self.assertIsNotNone(account.last_login)
+        router_response = self.client.get(reverse("login_router"))
+        self.assertRedirects(
+            router_response, account.default_page, fetch_redirect_response=False
+        )
+        patient = Patient.objects.get(user=account)
+        self.assertTrue(account.check_password("Purple!Door52"))
+        self.assertTrue(account.is_active)
+        self.assertEqual(patient.date_of_birth, date(2000, 1, 2))
+        self.assertEqual(patient.sex, "2")
+        self.assertEqual(patient.patientaddress_set.get().postcode, "4000")
+        self.assertTrue(patient.working_groups.filter(pk=self.clinic.pk).exists())
+        self.assertTrue(
+            ConsentValue.objects.get(
+                patient=patient, consent_question=self.read
+            ).answer
+        )
+        self.assertFalse(
+            ConsentValue.objects.get(
+                patient=patient, consent_question=self.optional
+            ).answer
+        )
+        self.assertTrue(patient.history.exists())
+        self.assertTrue(
+            ConsentValue.history.filter(
+                patient_id=patient.pk,
+                consent_question_id=self.optional.pk,
+                answer=False,
+            ).exists()
+        )
+        self.assertEqual(
+            self.signup.payload["clinic"]["physician"], "Synthetic physician"
+        )
+        self.assertEqual(self.signup.signup_state, SignupWorkflow.SIGNUP_COMPLETE)
+        self.assertEqual(self.signup.accepted_revision, self.signup.revision)
+        report = ClinicalData.objects.get(
+            collection="cdes", django_id=patient.pk
+        )
+        copied = {
+            entry["code"]: entry["value"]
+            for entry in report.data["forms"][0]["sections"][0]["cdes"]
+        }
+        self.assertEqual(
+            copied,
+            {
+                "mndSignupGivenName": "Synthetic",
+                "mndSignupSurname": "Example",
+                "mndSignupEmail": "synthetic@example.com",
+                "mndSignupPhone": "",
+                "mndSignupDateOfBirth": "2000-01-02",
+                "mndSignupSex": "Female",
+                "mndSignupPostcode": "4000",
+                "mndSignupIndigenous": "Prefer not to answer",
+                "mndSignupDiagnosisDay": None,
+                "mndSignupDiagnosisMonth": 3,
+                "mndSignupDiagnosisYear": 2020,
+                "mndSignupDiagnosisType": "Synthetic",
+                "mndSignupDiagnosisOther": "",
+                "mndSignupOnsetDay": None,
+                "mndSignupOnsetMonth": None,
+                "mndSignupOnsetYear": 2019,
+                "mndSignupOnsetSite": "Synthetic",
+                "mndSignupOnsetOther": "",
+                "mndSignupClinics": "Synthetic clinic",
+                "mndSignupOtherOption": "Neither",
+                "mndSignupPhysician": "Synthetic physician",
+                "mndSignupRevision": self.signup.revision,
+                "mndSignupEmailVerified": True,
+            },
+        )
+        self.assertTrue(
+            ClinicalData.objects.filter(
+                collection="history", django_id=patient.pk, context_id=report.context_id
+            ).exists()
+        )
+        self.assertFalse(account.can_view(RegistryForm.objects.get(name=REPORT_FORM)))
+        superuser = get_user_model()(
+            username="synthetic-admin", is_active=True, is_superuser=True
+        )
+        result = GraphQLClient(create_dynamic_schema()).execute(
+            """
+            {
+              mnd {
+                allPatients {
+                  patients {
+                    clinicalData {
+                      SignupResponsesCFG {
+                        mndSignupResponsesForm {
+                          mndSignupResponsesSection {
+                            mndSignupPhysician
+                            mndSignupDiagnosisYear
+                            mndSignupEmailVerified
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """,
+            context_value=SimpleNamespace(user=superuser),
+        )
+        self.assertNotIn("errors", result)
+        reported = result["data"]["mnd"]["allPatients"]["patients"][0][
+            "clinicalData"
+        ]["SignupResponsesCFG"][REPORT_FORM][REPORT_SECTION]
+        self.assertEqual(reported["mndSignupPhysician"], "Synthetic physician")
+        self.assertEqual(reported["mndSignupDiagnosisYear"], "2020")
+        self.assertEqual(reported["mndSignupEmailVerified"], "true")
+        self.assertTrue(self.signup.is_normal_access_allowed())
+        self.assertIsNone(signup_requiring_onboarding(account))
+        self.assertEqual(
+            self.client.post(self.setup_url, self.setup_data()).status_code, 403
+        )
+        self.assertTrue(
+            Client().login(
+                username="synthetic@example.com", password="Purple!Door52"
+            )
+        )
+        self.assertEqual(Patient.objects.count(), 1)
+        self.assertEqual(get_user_model().objects.count(), 1)
+        admin = get_user_model().objects.create_superuser(
+            username="synthetic-admin@example.com",
+            email="synthetic-admin@example.com",
+            password="Synthetic!Pass52",
+            is_active=True,
+        )
+        self.client.force_login(admin)
+        form = RegistryForm.objects.get(name=REPORT_FORM)
+        response = self.client.get(
+            reverse(
+                "registry_form",
+                args=[self.registry.code, form.pk, patient.pk, report.context_id],
+            )
+        )
+        self.assertEqual(response.status_code, 200, response.get("Location"))
+        self.assertContains(response, "Synthetic physician")
+
+        design = ReportDesign.objects.create(
+            registry=self.registry,
+            title="Synthetic signup report",
+            cde_heading_format=ReportCdeHeadingFormat.CODE.value,
+        )
+        context_group = ContextFormGroup.objects.get(code=REPORT_CONTEXT)
+        for code in ("mndSignupPhysician", "mndSignupDiagnosisYear"):
+            design.reportclinicaldatafield_set.create(
+                context_form_group=context_group,
+                cde_key=mongo_key(REPORT_FORM, REPORT_SECTION, code),
+            )
+        request = RequestFactory().get("/")
+        request.user = admin
+        csv_text = "".join(
+            part.decode("utf-8-sig") if isinstance(part, bytes) else part
+            for part in ReportBuilder(design).export_to_csv(request)
+        )
+        rows = list(csv.DictReader(io.StringIO(csv_text)))
+        self.assertEqual(len(rows), 1)
+        for code, value in (
+            ("mndSignupPhysician", "Synthetic physician"),
+            ("mndSignupDiagnosisYear", "2020"),
+        ):
+            matches = [v for k, v in rows[0].items() if k.endswith(code)]
+            self.assertEqual(matches, [value])
+
+    def test_stale_revision_and_failed_patient_creation_do_not_create_account(self):
+        self.verify_email()
+        self.assertEqual(
+            self.client.post(self.setup_url, self.setup_data(0)).status_code, 409
+        )
+        with patch(
+            "registry.patients.models.Patient.set_consent",
+            side_effect=ValidationError("Synthetic failure"),
+        ) as set_consent:
+            response = self.client.post(self.setup_url, self.setup_data())
+            self.assertContains(
+                response, "Please contact the registry support team", status_code=409
+            )
+        set_consent.assert_called_once()
+        self.signup.refresh_from_db()
+        self.assertIsNone(self.signup.initiating_user_id)
+        self.assertFalse(
+            get_user_model().objects.filter(email="synthetic@example.com").exists()
+        )
+        self.assertFalse(Patient.objects.exists())
+
+    def test_failed_reporting_copy_blocks_access_until_retry(self):
+        self.verify_email()
+        with (
+            patch(
+                "mnd.views.signup.finish_signup_reporting",
+                side_effect=OperationalError("Synthetic failure"),
+            ),
+            patch("mnd.views.signup.authenticate") as authenticate,
+        ):
+            self.assertEqual(
+                self.client.post(self.setup_url, self.setup_data()).status_code, 503
+            )
+        authenticate.assert_not_called()
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.signup.refresh_from_db()
+        account = self.signup.initiating_user
+        self.assertEqual(self.signup.signup_state, SignupWorkflow.SIGNUP_FINALISING)
+        self.assertEqual(
+            self.signup.finalisation_state, SignupWorkflow.FINALISATION_FAILED
+        )
+        self.assertFalse(self.signup.is_normal_access_allowed())
+        self.assertIsNotNone(signup_requiring_onboarding(account))
+        self.assertFalse(ClinicalData.objects.filter(collection="cdes").exists())
+
+        call_command("retry_signup_reporting", str(self.signup.pk), verbosity=0)
+        call_command("retry_signup_reporting", str(self.signup.pk), verbosity=0)
+        self.signup.refresh_from_db()
+        self.assertTrue(self.signup.is_normal_access_allowed())
+        self.assertEqual(ClinicalData.objects.filter(collection="cdes").count(), 1)
+        self.assertEqual(ClinicalData.objects.filter(collection="history").count(), 1)
+        self.assertEqual(Patient.objects.filter(user=account).count(), 1)
+
+    def test_missing_optional_clinic_answers_are_reported_as_empty(self):
+        del self.signup.payload["clinic"]
+        self.signup.save(update_fields=["payload"])
+        self.verify_email()
+        self.assertRedirects(
+            self.client.post(self.setup_url, self.setup_data()),
+            reverse("login_router"),
+            fetch_redirect_response=False,
+        )
+        report = ClinicalData.objects.get(collection="cdes")
+        for code in (
+            "mndSignupClinics",
+            "mndSignupOtherOption",
+            "mndSignupPhysician",
+        ):
+            self.assertEqual(report.cde_val(REPORT_FORM, REPORT_SECTION, code), "")
+
+    def test_multiple_clinics_and_other_answers_are_reported(self):
+        second_clinic = WorkingGroup.objects.create(
+            name="Second synthetic clinic",
+            type=self.clinic.type,
+            registry=self.registry,
+        )
+        other = WorkingGroup.objects.get(name="Synthetic other")
+        self.signup.payload["clinic"]["clinics"].append(str(second_clinic.pk))
+        self.signup.payload["clinic"]["other_option"] = str(other.pk)
+        self.signup.payload["diagnosis"]["diagnosis_type"] = "__other__"
+        self.signup.payload["diagnosis"]["diagnosis_other"] = "Synthetic diagnosis"
+        self.signup.save(update_fields=["payload"])
+        self.verify_email()
+        self.assertRedirects(
+            self.client.post(self.setup_url, self.setup_data()),
+            reverse("login_router"),
+            fetch_redirect_response=False,
+        )
+        report = ClinicalData.objects.get(collection="cdes")
+        for code, expected in (
+            ("mndSignupClinics", "Synthetic clinic; Second synthetic clinic"),
+            ("mndSignupOtherOption", "Synthetic other"),
+            ("mndSignupDiagnosisType", "Other"),
+            ("mndSignupDiagnosisOther", "Synthetic diagnosis"),
+        ):
+            self.assertEqual(
+                report.cde_val(REPORT_FORM, REPORT_SECTION, code), expected
+            )
+
+    def test_auto_login_failure_offers_normal_login(self):
+        self.verify_email()
+        with patch("mnd.views.signup.authenticate", return_value=None):
+            response = self.client.post(self.setup_url, self.setup_data())
+        self.assertContains(response, "Please sign in", status_code=503)
+        self.assertContains(response, reverse("two_factor:login"), status_code=503)
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.signup.refresh_from_db()
+        self.assertTrue(self.signup.is_normal_access_allowed())
+
+    def test_auto_login_rejects_a_different_authenticated_account(self):
+        self.verify_email()
+        other = get_user_model().objects.create_user(
+            username="other@example.com", password="Synthetic!Pass52", is_active=True
+        )
+        with patch("mnd.views.signup.authenticate", return_value=other):
+            response = self.client.post(self.setup_url, self.setup_data())
+        self.assertContains(response, "Please sign in", status_code=503)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_auto_login_database_failure_offers_normal_login(self):
+        self.verify_email()
+        with patch(
+            "mnd.views.signup.authenticate",
+            side_effect=OperationalError("Synthetic failure"),
+        ):
+            response = self.client.post(self.setup_url, self.setup_data())
+        self.assertContains(response, "Please sign in", status_code=503)
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.signup.refresh_from_db()
+        self.assertTrue(self.signup.is_normal_access_allowed())
+
+    def test_two_factor_device_requires_normal_login(self):
+        self.verify_email()
+        create_account = signup_views._create_patient_account
+
+        def create_account_with_device(*args, **kwargs):
+            account = create_account(*args, **kwargs)
+            TOTPDevice.objects.create(user=account, name="default", confirmed=True)
+            return account
+
+        with patch(
+            "mnd.views.signup._create_patient_account",
+            side_effect=create_account_with_device,
+        ):
+            response = self.client.post(self.setup_url, self.setup_data())
+        self.assertRedirects(
+            response, reverse("two_factor:login"), fetch_redirect_response=False
+        )
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_required_two_factor_requires_normal_login(self):
+        self.verify_email()
+        create_account = signup_views._create_patient_account
+
+        def create_account_with_required_two_factor(*args, **kwargs):
+            account = create_account(*args, **kwargs)
+            account.require_2_fact_auth = True
+            account.save(update_fields=["require_2_fact_auth"])
+            return account
+
+        with patch(
+            "mnd.views.signup._create_patient_account",
+            side_effect=create_account_with_required_two_factor,
+        ):
+            response = self.client.post(self.setup_url, self.setup_data())
+        self.assertRedirects(
+            response, reverse("two_factor:login"), fetch_redirect_response=False
+        )
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_retry_after_clinical_commit_does_not_duplicate_data(self):
+        self.verify_email()
+        with patch(
+            "mnd.signup_finalisation.transition_signup",
+            side_effect=OperationalError("Synthetic failure"),
+        ):
+            self.assertEqual(
+                self.client.post(self.setup_url, self.setup_data()).status_code, 503
+            )
+        self.signup.refresh_from_db()
+        self.assertFalse(self.signup.is_normal_access_allowed())
+        self.assertEqual(ClinicalData.objects.filter(collection="cdes").count(), 1)
+        call_command("retry_signup_reporting", str(self.signup.pk), verbosity=0)
+        self.signup.refresh_from_db()
+        self.assertTrue(self.signup.is_normal_access_allowed())
+        self.assertEqual(ClinicalData.objects.filter(collection="cdes").count(), 1)
+        self.assertEqual(ClinicalData.objects.filter(collection="history").count(), 1)
+
+    def test_conflicting_reporting_data_is_not_overwritten_on_retry(self):
+        self.verify_email()
+        with patch(
+            "mnd.signup_finalisation.transition_signup",
+            side_effect=OperationalError("Synthetic failure"),
+        ):
+            self.client.post(self.setup_url, self.setup_data())
+        record = ClinicalData.objects.get(collection="cdes")
+        record.data["forms"][0]["sections"][0]["cdes"][0]["value"] = "conflict"
+        record.save()
+        with self.assertRaises(CommandError):
+            call_command("retry_signup_reporting", str(self.signup.pk), verbosity=0)
+        record.refresh_from_db()
+        self.assertEqual(
+            record.cde_val(REPORT_FORM, REPORT_SECTION, REPORT_CDES[0]),
+            "conflict",
+        )
+        self.signup.refresh_from_db()
+        self.assertFalse(self.signup.is_normal_access_allowed())
+
+    def test_reporting_form_uses_existing_superuser_only_form_permissions(self):
+        form = RegistryForm.objects.get(name=REPORT_FORM)
+        clinician_group = Group.objects.create(name="Clinical Staff")
+        clinician = get_user_model().objects.create_user(
+            username="clinician@example.com", password="Synthetic!Pass52", is_active=True
+        )
+        clinician.registry.add(self.registry)
+        clinician.groups.add(clinician_group)
+        superuser = get_user_model().objects.create_superuser(
+            username="admin@example.com",
+            email="admin@example.com",
+            password="Synthetic!Pass52",
+        )
+        self.assertFalse(clinician.can_view(form))
+        self.assertTrue(superuser.can_view(form))
+
+    def test_changed_consent_or_reopened_draft_cannot_create_account(self):
+        self.verify_email()
+        self.optional.question_label = "Changed synthetic wording"
+        self.optional.save()
+        self.assertContains(
+            self.client.post(self.setup_url, self.setup_data()),
+            "need review before account setup",
+            status_code=409,
+        )
+        reopen_signup_for_edit(
+            self.signup,
+            self.signup.revision,
+            session_key=self.client.session.session_key,
+            allow_verified=True,
+        )
+        self.assertEqual(self.client.get(self.setup_url).status_code, 302)
+        self.assertEqual(
+            self.client.post(self.setup_url, self.setup_data()).status_code, 409
+        )
+        self.signup.refresh_from_db()
+        self.assertIsNone(self.signup.initiating_user_id)
+        self.assertFalse(Patient.objects.exists())
+
+    def test_existing_account_created_after_verification_requires_support(self):
+        self.verify_email()
+        existing = get_user_model().objects.create_user(
+            username="synthetic@example.com",
+            email="synthetic@example.com",
+            password="Synthetic!Pass52",
+        )
+        self.assertContains(
+            self.client.post(self.setup_url, self.setup_data()),
+            "Please contact the registry support team",
+            status_code=409,
+        )
+        self.signup.refresh_from_db()
+        self.assertIsNone(self.signup.initiating_user_id)
+        self.assertEqual(
+            get_user_model().objects.filter(email=existing.email).count(), 1
+        )
+        self.assertFalse(Patient.objects.exists())
 
 
 class PatientDraftValidationTests(SimpleTestCase):
@@ -1467,7 +2143,7 @@ class PatientDraftValidationTests(SimpleTestCase):
             request=self.request({}),
         )
         self.assertIn("Email address verified", verified_html)
-        self.assertIn("No clinical record or registry access has been created", verified_html)
+        self.assertIn("Your account has not yet been created", verified_html)
 
     @patch("mnd.forms.signup.WorkingGroup.objects")
     def test_external_neurologist_option_is_listed_first(self, groups):
@@ -1627,6 +2303,30 @@ class PatientDraftValidationTests(SimpleTestCase):
         values = save.call_args.args[2]["details"]
         self.assertEqual(values["postcode"], "")
         self.assertEqual(values["indigenous"], "")
+
+    @patch("mnd.views.signup.transaction.atomic", return_value=nullcontext())
+    @patch("mnd.views.signup.reopen_signup_for_edit")
+    @patch("mnd.views.signup.update_signup_payload")
+    @patch("mnd.views.signup.can_access_draft", return_value=True)
+    @patch("mnd.views.signup.get_object_or_404")
+    def test_verified_submission_can_be_edited_before_account_creation(
+        self, get_signup, access, save, reopen, atomic
+    ):
+        self.signup.signup_state = SignupWorkflow.SIGNUP_SUBMITTED
+        self.signup.email_state = SignupWorkflow.EMAIL_VERIFIED
+        self.signup.initiating_user_id = None
+        get_signup.return_value = self.signup
+
+        response = patient_continue_endpoint(
+            self.request(
+                {"step": "details", "action": "save", "revision": "1"}
+            ),
+            self.signup.pk,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(reopen.call_args.kwargs["allow_verified"])
+        self.assertEqual(save.call_args.args[1], 1)
 
     @patch("mnd.views.signup._render_step")
     @patch("mnd.views.signup.update_signup_payload")

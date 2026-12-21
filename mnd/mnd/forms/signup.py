@@ -252,3 +252,84 @@ class ClinicForm(DraftForm):
             raise ValidationError(
                 _("Clinic options are unavailable. Please contact support.")
             )
+
+
+class ConsentSelectionForm(forms.Form):
+    CONSENT_ALL = "all"
+    CONSENT_INDIVIDUAL = "individual"
+
+    mode = forms.ChoiceField(
+        label=_("How would you like to decide?"),
+        choices=(
+            (CONSENT_ALL, _("Consent to all")),
+            (CONSENT_INDIVIDUAL, _("Choose individual consents")),
+        ),
+        required=False,
+        widget=forms.RadioSelect,
+    )
+
+    def __init__(
+        self, *args, sections, initial=None, require_valid=False, **kwargs
+    ):
+        self.sections = list(sections)
+        self.require_valid = require_valid
+        super().__init__(*args, initial=initial, **kwargs)
+        for section in self.sections:
+            for question in section.questions.all().order_by("position"):
+                name = self.question_field_name(section.code, question.code)
+                self.fields[name] = forms.BooleanField(
+                    label=question.question_label,
+                    required=False,
+                )
+
+    @staticmethod
+    def question_field_name(section_code, question_code):
+        return f"consent_{section_code}_{question_code}"
+
+    def clean(self):
+        cleaned = super().clean()
+        mode = cleaned.get("mode")
+        if self.require_valid and not mode:
+            self.add_error("mode", _("Choose a consent option to continue."))
+        if mode == self.CONSENT_ALL:
+            for section in self.sections:
+                for question in section.questions.all():
+                    name = self.question_field_name(
+                        section.code, question.code
+                    )
+                    cleaned[name] = True
+        if mode and self.require_valid:
+            for section in self.sections:
+                answers = {
+                    question.code: cleaned.get(
+                        self.question_field_name(section.code, question.code),
+                        False,
+                    )
+                    for question in section.questions.all()
+                }
+                if not section.is_valid(answers):
+                    self.add_error(
+                        None,
+                        _(
+                            "Review the required choices in %(section)s."
+                        )
+                        % {"section": section.section_label},
+                    )
+        return cleaned
+
+    def to_payload(self, version):
+        mode = self.cleaned_data.get("mode")
+        if not mode:
+            return None
+        answers = {}
+        for section in self.sections:
+            answers[section.code] = {
+                question.code: bool(
+                    self.cleaned_data.get(
+                        self.question_field_name(section.code, question.code),
+                        False,
+                    )
+                )
+                for question in section.questions.all()
+            }
+        return {"version": version, "mode": mode, "answers": answers}

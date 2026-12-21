@@ -7,9 +7,14 @@ from contextlib import nullcontext
 from csp.decorators import csp_update
 from django import forms
 from django.conf import settings
-from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.contrib.auth import authenticate, get_user_model, login
+from django.contrib.auth.forms import SetPasswordForm
+from django.core.exceptions import (
+    ObjectDoesNotExist,
+    PermissionDenied,
+    ValidationError,
+)
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -17,7 +22,10 @@ from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
-from django.views.decorators.debug import sensitive_post_parameters
+from django.views.decorators.debug import (
+    sensitive_post_parameters,
+    sensitive_variables,
+)
 from django.views.decorators.http import require_http_methods, require_safe
 from rdrf.helpers.registry_features import RegistryFeatures
 from rdrf.models.definition.models import Registry
@@ -25,6 +33,7 @@ from rdrf.models.workflow_models import SignupWorkflow
 from rdrf.services.signup import (
     can_access_draft,
     create_signup,
+    create_verified_signup_account,
     normalize_email,
     reopen_signup_for_edit,
     request_resume,
@@ -43,12 +52,18 @@ from rdrf.views.registration_rdrf import (
 from rdrf.views.signup import account_setup as core_account_setup
 from rdrf.views.signup import continue_signup as core_continue_signup
 from rdrf.views.signup import resume_link as core_resume_link
+from registry.groups.models import CustomUser
+from two_factor.utils import default_device
 
 from mnd.forms.signup import (
     ClinicForm,
     ConsentSelectionForm,
     MNDDetailsForm,
     PatientDetailsForm,
+)
+from mnd.signup_finalisation import (
+    create_patient_records,
+    finish_signup_reporting,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,6 +84,10 @@ STEPS = (
     "pending",
     "verified",
 )
+
+
+class SignupReviewRequired(ValidationError):
+    pass
 
 
 class PatientContactForm(forms.Form):
@@ -221,6 +240,8 @@ def patient_resume_link(request, signup_id):
     return response
 
 
+@transaction.non_atomic_requests(using="clinical")
+@transaction.non_atomic_requests
 @never_cache
 @csrf_protect
 @sensitive_post_parameters("new_password1", "new_password2")
@@ -240,11 +261,152 @@ def patient_account_setup(request, signup_id):
         )
     ):
         raise PermissionDenied
-    if request.method == "POST":
+    if signup.signup_state != SignupWorkflow.SIGNUP_SUBMITTED:
+        if request.method == "GET":
+            return redirect("signup_continue", signup_id=signup_id)
         return HttpResponse(
-            _("Account setup is not yet available."), status=409
+            _("Review and submit your answers before account setup."),
+            status=409,
         )
-    return redirect("signup_continue", signup_id=signup_id)
+    candidate = get_user_model()(
+        username=signup.contact_email, email=signup.contact_email
+    )
+    form = SetPasswordForm(candidate, request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            revision = int(request.POST.get("revision", ""))
+        except ValueError:
+            return HttpResponse(_("Invalid draft revision."), status=400)
+        try:
+            account = _create_patient_account(
+                signup.pk,
+                revision,
+                request.session.session_key,
+                request.user,
+                form.cleaned_data["new_password1"],
+            )
+        except SignupReviewRequired:
+            return render(
+                request,
+                "signup/patient_account_setup.html",
+                {"signup": signup, "form": form, "signup_changed": True},
+                status=409,
+            )
+        except (IntegrityError, PermissionDenied, ValidationError):
+            logger.warning("Signup account creation was unavailable")
+            return render(
+                request, "signup/patient_account_setup_unavailable.html", status=409
+            )
+        except ObjectDoesNotExist:
+            logger.error("Signup account creation configuration is unavailable")
+            return render(
+                request, "signup/patient_account_setup_unavailable.html", status=503
+            )
+        except DatabaseError:
+            logger.error("Signup account creation database is unavailable")
+            return render(
+                request, "signup/patient_account_setup_unavailable.html", status=503
+            )
+        request.session.cycle_key()
+        needs_two_factor = False
+        try:
+            authenticated = authenticate(
+                request,
+                username=account.get_username(),
+                password=form.cleaned_data["new_password1"],
+            )
+            if (
+                isinstance(authenticated, CustomUser)
+                and authenticated.pk == account.pk
+                and authenticated.is_active
+                and not authenticated.is_locked
+            ):
+                needs_two_factor = bool(
+                    authenticated.require_2_fact_auth
+                    or default_device(authenticated)
+                )
+            else:
+                authenticated = None
+        except DatabaseError:
+            logger.error("Automatic sign-in after signup database is unavailable")
+        else:
+            if authenticated is not None:
+                if needs_two_factor:
+                    return redirect("two_factor:login")
+                login(request, authenticated)
+                return redirect("login_router")
+            logger.warning("Automatic sign-in after signup was unavailable")
+        return render(
+            request, "signup/patient_account_signin_required.html", status=503
+        )
+    return render(
+        request,
+        "signup/patient_account_setup.html",
+        {"signup": signup, "form": form},
+    )
+
+
+@sensitive_variables("password")
+def _create_patient_account(signup_id, revision, session_key, user, password):
+    account = _prepare_patient_account(
+        signup_id, revision, session_key, user, password
+    )
+    try:
+        finish_signup_reporting(signup_id)
+    except (DatabaseError, ValidationError, ObjectDoesNotExist):
+        SignupWorkflow.objects.filter(
+            pk=signup_id, signup_state=SignupWorkflow.SIGNUP_FINALISING
+        ).update(
+            finalisation_state=SignupWorkflow.FINALISATION_FAILED,
+            finalisation_error="Signup reporting copy failed; retry required.",
+        )
+        raise
+    return account
+
+
+@transaction.atomic
+@sensitive_variables("password")
+def _prepare_patient_account(signup_id, revision, session_key, user, password):
+    signup = (
+        SignupWorkflow.objects.select_for_update()
+        .select_related("registry")
+        .get(pk=signup_id)
+    )
+    if (
+        not _supported_signup(signup)
+        or signup.signup_state != SignupWorkflow.SIGNUP_SUBMITTED
+        or signup.email_state != SignupWorkflow.EMAIL_VERIFIED
+        or signup.initiating_user_id is not None
+        or not can_access_draft(signup, session_key, user)
+    ):
+        raise PermissionDenied("Account setup is not available.")
+    if signup.revision != revision:
+        raise SignupReviewRequired("Signup draft changed; reload before saving.")
+    try:
+        _validate_payload(signup, signup.payload)
+        needs_review = _first_incomplete_step(
+            signup, signup.payload
+        ) or not _consent_is_current(signup, signup.payload)
+    except ValidationError as error:
+        raise SignupReviewRequired("Signup answers require review.") from error
+    if needs_review:
+        raise SignupReviewRequired("Signup answers require review.")
+    account = create_verified_signup_account(signup, session_key, user, password)
+    create_patient_records(signup, account)
+    signup.refresh_from_db()
+    transition_signup(signup, SignupWorkflow.SIGNUP_FINALISING, actor=account)
+    signup.patient_user = account
+    signup.accepted_revision = signup.revision
+    signup.finalisation_state = SignupWorkflow.FINALISATION_IN_PROGRESS
+    signup.save(
+        update_fields=[
+            "patient_user",
+            "accepted_revision",
+            "finalisation_state",
+            "updated_at",
+        ]
+    )
+    return account
 
 
 def _step_form(step, signup, data=None, partial=False, initial=None):
@@ -627,6 +789,7 @@ def patient_continue_endpoint(request, signup_id):
     if (
         signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
         and signup.email_state == SignupWorkflow.EMAIL_VERIFIED
+        and signup.initiating_user_id is not None
     ):
         return HttpResponse(
             _("This registration is locked after email verification."),
@@ -788,6 +951,7 @@ def patient_continue_endpoint(request, signup_id):
                             revision,
                             session_key=request.session.session_key,
                             actor=kwargs["actor"],
+                            allow_verified=True,
                         )
                     if step == "contact":
                         update_signup_contact(
@@ -1091,6 +1255,11 @@ def continue_signup(request, signup):
     if (
         signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
         and signup.email_state == SignupWorkflow.EMAIL_VERIFIED
+        and (
+            signup.initiating_user_id is not None
+            or request.GET.get("step")
+            not in (*STEP_FORMS, "contact", "consent", "review")
+        )
     ):
         return _render_step(request, signup, "verified")
     step = request.GET.get("step")

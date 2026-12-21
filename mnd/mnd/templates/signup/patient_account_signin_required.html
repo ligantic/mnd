@@ -1,0 +1,10 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+
+{% block signup_content %}
+<section class="mnd-surface">
+  <h2 class="h4">{% translate "Account created" %}</h2>
+  <p>{% translate "Your account was created, but we could not sign you in automatically. Please sign in with your new password." %}</p>
+  <a class="btn btn-primary mnd-target" href="{% url 'two_factor:login' %}">{% translate "Sign in" %}</a>
+</section>
+{% endblock %}

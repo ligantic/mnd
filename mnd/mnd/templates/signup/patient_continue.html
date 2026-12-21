@@ -59,6 +59,8 @@
         <button class="btn btn-primary mnd-target" type="submit">{% translate "Send verification email again" %}</button>
       </form>
       <a class="btn btn-outline-primary mnd-target mt-2" href="?step=review">{% translate "Review or edit submitted answers" %}</a>
+    {% else %}
+      <a class="btn btn-primary mnd-target" href="{% url 'signup_continue' signup.pk %}">{% translate "Continue" %}</a>
     {% endif %}
     <p class="mt-3 mb-0">{% translate "Registration is not complete. No clinical record has been created." %}</p>
   </section>
@@ -66,11 +68,17 @@
   <section class="mnd-surface">
     <h2 class="h4">{% translate "Email address verified" %}</h2>
     <div class="alert alert-success" role="status">{% translate "Your email address has been verified." %}</div>
-    <p>{% translate "Account creation and transfer of your signup information will be handled in a later step. No clinical record or registry access has been created." %}</p>
+    {% if not signup.initiating_user_id %}
+      <p>{% translate "Your account has not yet been created. Set a password to continue." %}</p>
+      <a class="btn btn-primary mnd-target" href="{% url 'signup_account_setup' signup.pk %}">{% translate "Set up your account" %}</a>
+      <a class="btn btn-outline-primary mnd-target" href="?step=review">{% translate "Review or edit submitted answers" %}</a>
+    {% else %}
+      <p>{% translate "This registration is linked to an existing account. Please contact support." %}</p>
+    {% endif %}
   </section>
 {% elif step == "review" %}
   {% if signup.signup_state == "submitted" %}
-    <div class="alert alert-info" role="status">{% translate "Your answers have been submitted. If you edit them before email verification, you will need to review and submit them again." %}</div>
+    <div class="alert alert-info" role="status">{% translate "Your answers have been submitted. If you edit them before account creation, you will need to review and submit them again." %}</div>
   {% endif %}
   <section class="mnd-surface">
     <h2 class="h4">{% translate "Review your answers" %}</h2>

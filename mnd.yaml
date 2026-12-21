@@ -13,6 +13,420 @@ cde_policies:
   condition: ''
   groups_allowed: []
 cdes:
+- abbreviated_name: Signup given name
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupGivenName
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup given name
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup surname
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupSurname
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup surname
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup email
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupEmail
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup email
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup phone
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupPhone
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup phone
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup date of birth
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupDateOfBirth
+  datatype: date
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup date of birth
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup sex at birth
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupSex
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup sex at birth
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup postcode
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupPostcode
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup postcode
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup Indigenous response
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupIndigenous
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup Indigenous response
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup diagnosis day
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupDiagnosisDay
+  datatype: integer
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup diagnosis day
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup diagnosis month
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupDiagnosisMonth
+  datatype: integer
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup diagnosis month
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup diagnosis year
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupDiagnosisYear
+  datatype: integer
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup diagnosis year
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup diagnosis type
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupDiagnosisType
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup diagnosis type
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup diagnosis other
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupDiagnosisOther
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup diagnosis other
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup onset day
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupOnsetDay
+  datatype: integer
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup onset day
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup onset month
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupOnsetMonth
+  datatype: integer
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup onset month
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup onset year
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupOnsetYear
+  datatype: integer
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup onset year
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup onset site
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupOnsetSite
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup onset site
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup onset other
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupOnsetOther
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup onset other
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup clinics
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupClinics
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup clinics
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup other clinic option
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupOtherOption
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup other clinic option
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup current physician
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupPhysician
+  datatype: string
+  desc: Participant-reported signup response.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup current physician
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup accepted revision
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupRevision
+  datatype: integer
+  desc: Signup workflow metadata, separate from consent.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup accepted revision
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
+- abbreviated_name: Signup email verified
+  allow_multiple: false
+  calculation: ''
+  calculation_query: ''
+  code: mndSignupEmailVerified
+  datatype: boolean
+  desc: Signup workflow metadata, separate from consent.
+  important: false
+  instructions: ''
+  is_required: false
+  max_length: null
+  max_value: null
+  min_value: null
+  name: Signup email verified
+  pattern: ''
+  pv_group: null
+  widget_name: ''
+  widget_settings: ''
 - abbreviated_name: ADVCTC
   allow_multiple: false
   calculation: ''
@@ -6596,6 +7010,17 @@ consent_sections:
   section_label: My Data
   validation_rule: ''
 context_form_groups:
+- abbreviated_name: Signup Responses
+  code: SignupResponsesCFG
+  context_type: F
+  forms:
+  - mndSignupResponsesForm
+  is_default: false
+  name: Signup Responses
+  naming_cde_to_use: null
+  naming_scheme: D
+  ordering: C
+  sort_order: 10
 - abbreviated_name: Curator Entry
   code: DataCuratorCFG
   context_type: F
@@ -7535,6 +7960,45 @@ forms:
     header: ''
   tags:
   - patient-reported
+- abbreviated_name: Signup Responses
+  applicability_condition: ''
+  conditional_rendering_rules: ''
+  display_name: Signup Responses
+  header: Participant-reported signup responses
+  name: mndSignupResponsesForm
+  position: 0
+  sections:
+  - abbreviated_name: Signup Responses
+    allow_multiple: false
+    code: mndSignupResponsesSection
+    display_name: Signup Responses
+    elements:
+    - mndSignupGivenName
+    - mndSignupSurname
+    - mndSignupEmail
+    - mndSignupPhone
+    - mndSignupDateOfBirth
+    - mndSignupSex
+    - mndSignupPostcode
+    - mndSignupIndigenous
+    - mndSignupDiagnosisDay
+    - mndSignupDiagnosisMonth
+    - mndSignupDiagnosisYear
+    - mndSignupDiagnosisType
+    - mndSignupDiagnosisOther
+    - mndSignupOnsetDay
+    - mndSignupOnsetMonth
+    - mndSignupOnsetYear
+    - mndSignupOnsetSite
+    - mndSignupOnsetOther
+    - mndSignupClinics
+    - mndSignupOtherOption
+    - mndSignupPhysician
+    - mndSignupRevision
+    - mndSignupEmailVerified
+    extra: null
+    header: ''
+  tags: []
 - abbreviated_name: Admin Form
   applicability_condition: ''
   conditional_rendering_rules: ''
@@ -8511,6 +8975,8 @@ forms:
     header: ''
   tags: []
 forms_allowed_groups:
+  mndSignupResponsesForm:
+  - Signup Responses Superuser Only
   RFCAF:
   - Carer
   - Clinical Staff
@@ -8620,6 +9086,7 @@ forms_allowed_groups:
   - Clinical Staff
   - Patients
 forms_readonly_groups:
+  mndSignupResponsesForm: []
   RFCAF: []
   alsfrsInstrument:
   - Clinical Staff

@@ -1,0 +1,22 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+
+{% block signup_content %}
+<section class="mnd-surface">
+  <h2 class="h4">{% translate "Set up your account" %}</h2>
+  {% if signup_changed %}
+    <div class="alert alert-danger" role="alert">
+      {% translate "Your saved answers or consent information need review before account setup." %}
+      <a href="{% url 'signup_continue' signup.pk %}?step=review">{% translate "Review your answers" %}</a>
+    </div>
+  {% else %}
+    <p>{% translate "You will sign in with your verified email address." %}</p>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="revision" value="{{ signup.revision }}">
+      {% include "signup/form_fields.html" %}
+      <button type="submit" class="btn btn-primary mnd-target">{% translate "Create account" %}</button>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

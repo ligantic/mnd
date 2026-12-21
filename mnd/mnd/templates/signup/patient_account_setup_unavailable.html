@@ -1,0 +1,9 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+
+{% block signup_content %}
+<section class="mnd-surface">
+  <h2 class="h4">{% translate "Account setup unavailable" %}</h2>
+  <p>{% translate "We could not create your account. Please contact the registry support team." %}</p>
+</section>
+{% endblock %}
