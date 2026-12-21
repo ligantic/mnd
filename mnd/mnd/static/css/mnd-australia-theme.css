@@ -111,6 +111,10 @@
   border-radius: var(--mnd-radius);
 }
 
+.mnd-theme .g-recaptcha iframe {
+  display: block;
+}
+
 .mnd-theme .form-label,
 .mnd-theme .mnd-question-label {
   font-family: inherit;
