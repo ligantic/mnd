@@ -1,0 +1,96 @@
+{% extends "rdrf_cdes/base.html" %}
+{% load i18n static %}
+
+{% block extrastyle %}
+{{ block.super }}
+<link rel="stylesheet" type="text/css" href="{% static 'css/admin.css' %}">
+<link rel="stylesheet" type="text/css" href="{% static 'admin/css/changelists.css' %}">
+<style>
+  #changelist { display: block; width: 100%; }
+  #toolbar { text-align: right; }
+  #changelist #toolbar {
+    padding: 8px 10px;
+    margin-bottom: 15px;
+    border-top: 1px solid #eee;
+    border-bottom: 1px solid #eee;
+    background: #f8f8f8;
+    color: #666;
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<h1>In-progress signups</h1>
+<p>Read-only MiNDAUS patient signup data. Email verification and affirmative consent counts do not establish consent or identity.</p>
+<p><a href="{% url 'admin:index' %}">Back to administration</a></p>
+<div id="changelist">
+  <div id="toolbar">
+    <form id="changelist-search" method="post" role="search">
+    {% csrf_token %}
+    <label for="{{ search_form.email.id_for_label }}"><img src="{% static 'admin/img/search.svg' %}" alt=""><span class="visually-hidden">{{ search_form.email.label }}</span></label>
+    {{ search_form.email }}
+    <input type="submit" value="Search">
+    {% if search_form.is_bound and search_form.email.value %}<a href="{% url 'mnd_in_progress_signups' %}">Clear</a>{% endif %}
+    {% for error in search_form.email.errors %}<div class="text-danger" role="alert">{{ error }}</div>{% endfor %}
+    </form>
+  </div>
+</div>
+{% if page is not None %}
+<p class="mt-3">{{ page.paginator.count }} signup{{ page.paginator.count|pluralize }}; 25 per page.</p>
+<div class="table-responsive">
+  <table class="table table-striped">
+    <thead>
+      <tr>
+        <th scope="col">Signup and status</th>
+        <th scope="col">Contact and answers</th>
+        <th scope="col">Consent choices</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>
+          <strong>{{ row.signup.id }}</strong><br>
+          Role: {{ row.signup.get_initiating_role_display }}<br>
+          State: {{ row.signup.get_signup_state_display }}<br>
+          Email: {{ row.signup.get_email_state_display }}<br>
+          Account completion: {{ row.signup.get_finalisation_state_display }}<br>
+          Step: {{ row.signup.current_step|default:"Not recorded" }}<br>
+          Revision: {{ row.signup.revision }}<br>
+          Accepted revision: {{ row.signup.accepted_revision|default_if_none:"Not recorded" }}<br>
+          Created: {{ row.signup.created_at }}<br>
+          Updated: {{ row.signup.updated_at }}<br>
+          Submitted: {{ row.signup.submitted_at|default_if_none:"Not submitted" }}<br>
+          Expires: {{ row.signup.expires_at|default_if_none:"Not recorded" }}
+        </td>
+        <td>
+          Email: {{ row.signup.contact_email }}<br>
+          Resume surname: {{ row.signup.contact_surname }}<br>
+          {% if row.answers %}
+            {% for label, value in row.answers %}<strong>{{ label }}:</strong> {{ value }}<br>{% endfor %}
+            {% if row.unsupported_data %}<strong>Additional or unsupported draft data is not displayed.</strong>{% endif %}
+          {% else %}
+            Unsupported signup schema: {{ row.signup.payload_schema }}
+          {% endif %}
+        </td>
+        <td>{{ row.consent }}</td>
+      </tr>
+      {% empty %}
+      <tr><td colspan="3">No matching in-progress signups.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if page.has_other_pages %}
+<form method="post">
+  {% csrf_token %}
+  <input type="hidden" name="email" value="{{ search_form.email.value|default_if_none:'' }}">
+<nav aria-label="Signup pages">
+  {% if page.has_previous %}<button type="submit" name="page" value="{{ page.previous_page_number }}" class="btn btn-outline-secondary">Previous</button>{% endif %}
+  <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<button type="submit" name="page" value="{{ page.next_page_number }}" class="btn btn-outline-secondary">Next</button>{% endif %}
+</nav>
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}

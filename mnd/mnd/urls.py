@@ -25,9 +25,15 @@ from .views.signup import (
     patient_resume_link,
     registration,
 )
+from .views.signup_admin import in_progress_signups
 
 # Any custom URLs go here before we include the TRRF urls
 urlpatterns = [
+    path(
+        "admin/mnd/in-progress-signups/",
+        in_progress_signups,
+        name="mnd_in_progress_signups",
+    ),
     path(
         "signup/resume/link/<uuid:signup_id>/",
         patient_resume_link,

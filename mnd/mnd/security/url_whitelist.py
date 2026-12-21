@@ -25,5 +25,6 @@ MND_WHITELISTED_URLS = (
     "mims_product_details",
     "mims_product_search",
     "mnd_health_check",
+    "mnd_in_progress_signups",
     "patient_carer_registration",
 )

@@ -1,5 +1,7 @@
 import csv
 import io
+import os
+import runpy
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
@@ -80,6 +82,19 @@ from mnd.views.signup import (
     continue_signup,
     patient_continue_endpoint,
 )
+
+
+class SignupGateSettingsTests(SimpleTestCase):
+    def test_gate_defaults_to_enabled_but_respects_environment_override(self):
+        settings_path = Path(__file__).resolve().parents[1] / "settings.py"
+        for value, expected in ((None, True), ("true", True), ("false", False)):
+            with self.subTest(value=value), patch.dict(os.environ):
+                if value is None:
+                    os.environ.pop("SIGNUP_ACCESS_GATE_ENABLED", None)
+                else:
+                    os.environ["SIGNUP_ACCESS_GATE_ENABLED"] = value
+                loaded = runpy.run_path(str(settings_path))
+                self.assertIs(loaded["SIGNUP_ACCESS_GATE_ENABLED"], expected)
 
 
 @override_settings(

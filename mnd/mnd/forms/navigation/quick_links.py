@@ -12,12 +12,17 @@ MIMSProductCache = make_link(
 MIMSCMICache = make_link(
     "admin:mnd_mimscmicache_changelist", _("MIMS CMI cache")
 )
+InProgressSignups = make_link(
+    "mnd_in_progress_signups", _("In-progress signups")
+)
 
 
 class MNDRegularMenuConfig(RegularMenuConfig):
     def admin_page_links(self):
         ret_val = super().admin_page_links()
-        ret_val.update(make_entries(MIMSProductCache, MIMSCMICache))
+        ret_val.update(
+            make_entries(MIMSProductCache, MIMSCMICache, InProgressSignups)
+        )
         return ret_val
 
 
