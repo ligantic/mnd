@@ -25,6 +25,7 @@ PROJECT_LOGO = env.get("project_logo", "images/mnd/MiNDAUS-Registry-Logo.png")
 
 # Registration customisation (if any) goes here
 # REGISTRATION_CLASS = "mnd.custom_registration.CustomRegistration"
+SIGNUP_ACCESS_GATE_ENABLED = env.get("signup_access_gate_enabled", True)
 SIGNUP_CONTINUE_HANDLER = "mnd.views.signup.continue_signup"
 
 VERSION = env.get("app_version", "%s (mnd)" % mnd.VERSION)
