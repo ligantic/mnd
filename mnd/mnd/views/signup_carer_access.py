@@ -114,6 +114,7 @@ def send_access_invitation(request, patient_signup):
             draft.contact_surname,
             request.META.get("REMOTE_ADDR", ""),
             signup_id=draft.pk,
+            email_purpose="carer_access_invitation",
         )
     except (smtplib.SMTPException, OSError) as exc:
         logger.error("Could not send carer invitation (%s)", type(exc).__name__)

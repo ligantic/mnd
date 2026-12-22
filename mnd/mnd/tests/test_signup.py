@@ -31,6 +31,7 @@ from django.test import (
 from django.urls import reverse
 from django_otp.plugins.otp_totp.models import TOTPDevice
 from graphene.test import Client as GraphQLClient
+from rdrf.events.events import EventType
 from rdrf.helpers.registry_features import RegistryFeatures
 from rdrf.helpers.utils import mongo_key
 from rdrf.models.definition.models import (
@@ -42,6 +43,8 @@ from rdrf.models.definition.models import (
     ConsentSection,
     ContextFormGroup,
     ContextFormGroupItem,
+    EmailNotification,
+    EmailTemplate,
     Registry,
     RegistryForm,
     Section,
@@ -76,6 +79,7 @@ from mnd.signup_finalisation import (
     REPORT_FORM,
     REPORT_SECTION,
 )
+from mnd.views import carer_signup, signup_carer_access
 from mnd.views import signup as signup_views
 from mnd.views.signup import (
     PATIENT_SCHEMA,
@@ -363,6 +367,7 @@ class SignupSessionRecoveryTests(SimpleTestCase):
     SIGNUP_ACCESS_GATE_ENABLED=True,
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     DEFAULT_FROM_EMAIL="registry@example.com",
+    SIGNUP_EMAIL_CONTENT_HANDLER=None,
 )
 class SignupResumeEmailTests(SimpleTestCase):
     @patch("rdrf.services.signup.send_mail", return_value=0)
@@ -484,6 +489,156 @@ class SignupResumeEmailTests(SimpleTestCase):
                 ],
             },
         )
+
+
+@override_settings(
+    SIGNUP_ACCESS_GATE_ENABLED=True,
+    MND_CARER_SIGNUP_ENABLED=True,
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_FROM_EMAIL="registry@example.com",
+    CURATOR_EMAIL="curator@example.com",
+)
+class SignupMessageTests(SimpleTestCase):
+    def setUp(self):
+        self.registry = SimpleNamespace(
+            code="mnd", has_feature=lambda feature: True
+        )
+        self.signup = SimpleNamespace(
+            pk=uuid4(),
+            registry=self.registry,
+            initiating_role=SignupWorkflow.ROLE_PATIENT,
+            contact_email="recipient@example.com",
+            contact_surname="example",
+            payload={"diagnosis": "private health answer"},
+        )
+        self.request = RequestFactory().post("/", REMOTE_ADDR="127.0.0.1")
+        self.request.user = AnonymousUser()
+        self.url = f"https://example.com/signup/{self.signup.pk}/#single-use-token"
+        patches = (
+            patch("rdrf.services.signup.SignupResumeRateLimit.objects"),
+            patch("rdrf.services.signup._resume_rate_limit", return_value=True),
+            patch(
+                "rdrf.services.signup.issue_resume_token",
+                return_value="single-use-token",
+            ),
+            patch(
+                "rdrf.services.signup.make_full_url",
+                return_value=self.url.split("#")[0],
+            ),
+        )
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        workflows = patch("rdrf.services.signup.SignupWorkflow.objects")
+        workflows.start().filter.return_value.first.return_value = self.signup
+        self.addCleanup(workflows.stop)
+
+    def assert_message(self, subject, text):
+        message = mail.outbox[-1]
+        self.assertEqual(message.subject, subject)
+        self.assertEqual(message.to, ["recipient@example.com"])
+        self.assertIn(text, message.body)
+        self.assertIn(self.url, message.body)
+        self.assertIn("expires in 30 minutes and can be used once", message.body)
+        self.assertIn("curator@example.com", message.body)
+        self.assertNotIn("private health answer", message.body)
+        html, content_type = message.alternatives[0]
+        self.assertEqual(content_type, "text/html")
+        self.assertIn('href="mailto:curator@example.com"', html)
+        self.assertIn(f'href="{self.url}"', html)
+        self.assertIn("Or copy and paste this link into your browser:", html)
+        self.assertIn(f'<p style="word-break: break-all;">{self.url}</p>', html)
+        self.assertNotIn("private health answer", html)
+
+    def test_patient_and_carer_verification_messages(self):
+        for role, expected in (
+            (SignupWorkflow.ROLE_PATIENT, "continue your registration"),
+            (SignupWorkflow.ROLE_CARER, "invite the participant to review"),
+        ):
+            with self.subTest(role=role):
+                self.signup.initiating_role = role
+                self.assertTrue(
+                    signup_views._send_verification_email(
+                        self.request, self.signup
+                    )
+                )
+                self.assert_message(
+                    "MiNDAUS Registry: verify your email", expected
+                )
+
+    def test_patient_review_and_carer_access_invitation_messages(self):
+        link = Mock(draft=self.signup, invitation_sent_at=None)
+        source = SimpleNamespace(
+            patient_review_state=SignupWorkflow.REVIEW_PENDING,
+        )
+        with patch("mnd.views.carer_signup.SignupReviewDraft.objects") as links:
+            query = links.filter.return_value.select_related.return_value
+            query.first.return_value = link
+            links.get.return_value = link
+            self.assertTrue(carer_signup._send_invitation(self.request, source))
+        self.assert_message(
+            "MiNDAUS Registry: invitation to review",
+            "A carer has provided registration information for you to review",
+        )
+        with patch(
+            "mnd.views.signup_carer_access._access_draft", return_value=self.signup
+        ):
+            patient_signup = SimpleNamespace(pk=uuid4())
+            self.assertTrue(
+                signup_carer_access.send_access_invitation(
+                    self.request, patient_signup
+                )
+            )
+        self.assert_message(
+            "MiNDAUS Registry: carer access invitation",
+            "A participant has chosen to give you carer access",
+        )
+
+    @patch("mnd.views.signup.render", return_value=HttpResponse())
+    @patch("mnd.views.signup.validate_recaptcha", return_value={"success": True})
+    @patch("mnd.views.signup.get_object_or_404")
+    @patch("rdrf.services.signup.find_latest_resume_signup")
+    def test_resume_help_sends_resume_message(
+        self, find_signup, get_registry, captcha, render
+    ):
+        find_signup.return_value = self.signup
+        get_registry.return_value = self.registry
+        request = RequestFactory().post(
+            "/",
+            {
+                "email": "recipient@example.com",
+                "surname": "Example",
+                "g-recaptcha-response": "synthetic",
+            },
+        )
+        request._dont_enforce_csrf_checks = True
+        signup_views.signup_resume_help(request)
+        self.assert_message(
+            "MiNDAUS Registry: continue your registration",
+            "A link was requested to continue your registration.",
+        )
+
+    @patch("rdrf.services.signup.find_resume_signup")
+    def test_shared_resume_endpoint_uses_mnd_message(self, find_signup):
+        find_signup.return_value = self.signup
+        self.assertTrue(
+            request_resume(
+                self.registry, "patient", "recipient@example.com",
+                "Example", "127.0.0.1",
+            )
+        )
+        self.assert_message(
+            "MiNDAUS Registry: continue your registration",
+            "A link was requested to continue your registration.",
+        )
+
+    def test_non_mnd_registry_keeps_generic_message(self):
+        self.registry.code = "other"
+        self.assertTrue(
+            signup_views._send_verification_email(self.request, self.signup)
+        )
+        self.assertEqual(mail.outbox[-1].subject, "Continue your registration")
+        self.assertEqual(mail.outbox[-1].alternatives, [])
 
 
 class ConsentSelectionFormTests(SimpleTestCase):
@@ -1486,7 +1641,18 @@ class PatientAccountCreationTests(TestCase):
         )
 
         original_session_key = self.client.session.session_key
-        response = self.client.post(self.setup_url, self.setup_data())
+        with patch("mnd.signup_finalisation.process_notification") as notify:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(self.setup_url, self.setup_data())
+                notify.assert_not_called()
+            self.signup.refresh_from_db()
+            patient = Patient.objects.get(user=self.signup.initiating_user)
+            notify.assert_called_once_with(
+                self.registry.code,
+                EventType.NEW_PATIENT_USER_REGISTERED,
+                {"patient": patient},
+                excluded_recipients=(patient.user.email,),
+            )
 
         self.assertRedirects(
             response, reverse("login_router"), fetch_redirect_response=False
@@ -1659,6 +1825,46 @@ class PatientAccountCreationTests(TestCase):
         ):
             matches = [v for k, v in rows[0].items() if k.endswith(code)]
             self.assertEqual(matches, [value])
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend"
+    )
+    def test_new_patient_notification_excludes_account_holder(self):
+        staff_group = Group.objects.create(name="Signup Notification Staff")
+        staff_emails = [
+            "signup-admin@example.com",
+            "signup-curator@example.com",
+        ]
+        for email in staff_emails:
+            staff_user = get_user_model().objects.create_user(
+                username=email,
+                email=email,
+                password="Synthetic!Pass52",
+                is_active=True,
+            )
+            staff_user.groups.add(staff_group)
+        notification = EmailNotification.objects.create(
+            registry=self.registry,
+            description=EventType.NEW_PATIENT_USER_REGISTERED,
+            recipient="{{patient.user.email}}",
+            group_recipient=staff_group,
+        )
+        email_template = EmailTemplate.objects.create(
+            language="en",
+            description="New patient signup",
+            subject="New patient signup",
+            body="New account: {{patient.user.email}}",
+        )
+        notification.email_templates.add(email_template)
+
+        self.verify_email()
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(self.setup_url, self.setup_data())
+
+        self.assertEqual(response.status_code, 302)
+        self.assertCountEqual(
+            [message.to[0] for message in mail.outbox], staff_emails
+        )
 
     def test_stale_revision_and_failed_patient_creation_do_not_create_account(self):
         self.verify_email()

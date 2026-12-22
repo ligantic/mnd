@@ -180,6 +180,7 @@ def _send_invitation(request, signup):
             draft.contact_surname,
             request.META.get("REMOTE_ADDR", ""),
             signup_id=draft.pk,
+            email_purpose="review_invitation",
         )
     except (smtplib.SMTPException, OSError) as exc:
         logger.error(

@@ -5,12 +5,16 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
+from rdrf.events.events import EventType
 from rdrf.models.definition.models import (
     ClinicalData,
     ContextFormGroup,
     RDRFContext,
 )
 from rdrf.models.workflow_models import SignupWorkflow
+from rdrf.services.io.notifications.email_notification import (
+    process_notification,
+)
 from rdrf.services.signup import transition_signup
 from registry.groups import GROUPS
 from registry.groups.models import WorkingGroup
@@ -133,6 +137,14 @@ def create_patient_records(signup, account):
         object_id=patient.pk,
         context_form_group=context_group,
         defaults={"display_name": context_group.name},
+    )
+    transaction.on_commit(
+        lambda: process_notification(
+            registry.code,
+            EventType.NEW_PATIENT_USER_REGISTERED,
+            {"patient": patient},
+            excluded_recipients=(patient.user.email,),
+        )
     )
     return patient
 

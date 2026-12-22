@@ -27,6 +27,7 @@ PROJECT_LOGO = env.get("project_logo", "images/mnd/MiNDAUS-Registry-Logo.png")
 # REGISTRATION_CLASS = "mnd.custom_registration.CustomRegistration"
 SIGNUP_ACCESS_GATE_ENABLED = env.get("signup_access_gate_enabled", True)
 SIGNUP_CONTINUE_HANDLER = "mnd.views.signup.continue_signup"
+SIGNUP_EMAIL_CONTENT_HANDLER = "mnd.signup_emails.signup_email_content"
 MND_CARER_SIGNUP_ENABLED = env.get("mnd_carer_signup_enabled", False)
 MND_SIGNUP_CSRF_FALLBACK_VIEW = CSRF_FAILURE_VIEW
 CSRF_FAILURE_VIEW = "mnd.views.signup.signup_csrf_failure"

@@ -1238,6 +1238,7 @@ def _send_verification_email(request, signup):
             signup.contact_surname,
             request.META.get("REMOTE_ADDR", ""),
             signup_id=signup.pk,
+            email_purpose="verification",
         )
     except (smtplib.SMTPException, OSError) as exc:
         logger.error(
