@@ -3,6 +3,7 @@ import json
 import logging
 import smtplib
 from contextlib import nullcontext
+from uuid import UUID
 
 from csp.decorators import csp_update
 from django import forms
@@ -16,9 +17,10 @@ from django.core.exceptions import (
 )
 from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Q
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.module_loading import import_string
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
@@ -49,6 +51,7 @@ from rdrf.views.registration_rdrf import (
     registration_csp_script_src,
     validate_recaptcha,
 )
+from rdrf.views.signup import ResumeRequestForm
 from rdrf.views.signup import account_setup as core_account_setup
 from rdrf.views.signup import continue_signup as core_continue_signup
 from rdrf.views.signup import resume_link as core_resume_link
@@ -88,6 +91,79 @@ STEPS = (
 
 class SignupReviewRequired(ValidationError):
     pass
+
+
+def _is_mnd_signup(signup_id):
+    try:
+        signup_id = UUID(str(signup_id))
+    except (TypeError, ValueError):
+        return False
+    return SignupWorkflow.objects.filter(
+        pk=signup_id, registry__code="mnd"
+    ).exists()
+
+
+@never_cache
+@csrf_protect
+@require_http_methods(["GET", "POST"])
+@csp_update(
+    SCRIPT_SRC=registration_csp_script_src,
+    FRAME_SRC=registration_csp_frame_src,
+    CONNECT_SRC=registration_csp_connect_src,
+)
+def signup_resume_help(request):
+    if not settings.SIGNUP_ACCESS_GATE_ENABLED:
+        raise Http404
+    registry = get_object_or_404(Registry, code="mnd")
+    if not registry.has_feature(RegistryFeatures.SIGNUP):
+        raise Http404
+    form = ResumeRequestForm(request.POST or None)
+    sent = False
+    if request.method == "POST" and form.is_valid():
+        captcha = request.POST.get("g-recaptcha-response")
+        if not captcha or not validate_recaptcha(captcha).get("success", False):
+            form.add_error(
+                None,
+                _("Please complete the reCAPTCHA verification and try again."),
+            )
+        else:
+            roles = [SignupWorkflow.ROLE_PATIENT]
+            if settings.MND_CARER_SIGNUP_ENABLED:
+                roles.append(SignupWorkflow.ROLE_CARER)
+            try:
+                request_resume(
+                    registry,
+                    None,
+                    form.cleaned_data["email"],
+                    form.cleaned_data["surname"],
+                    request.META.get("REMOTE_ADDR", ""),
+                    candidate_roles=roles,
+                )
+            except (smtplib.SMTPException, OSError) as exc:
+                logger.error(
+                    "Could not send signup resume email (%s)",
+                    type(exc).__name__,
+                )
+            sent = True
+    return render(
+        request,
+        "signup/resume_help.html",
+        {"form": form, "sent": sent},
+    )
+
+
+def signup_csrf_failure(request, reason):
+    if (
+        settings.SIGNUP_ACCESS_GATE_ENABLED
+        and request.resolver_match is not None
+        and request.resolver_match.func is patient_continue_endpoint
+        and not request.user.is_authenticated
+        and _is_mnd_signup(request.resolver_match.kwargs.get("signup_id"))
+    ):
+        return redirect("mnd_signup_resume_help")
+    return import_string(settings.MND_SIGNUP_CSRF_FALLBACK_VIEW)(
+        request, reason=reason
+    )
 
 
 class PatientContactForm(forms.Form):
@@ -197,11 +273,7 @@ def patient_start(request, registry_code):
                 original_session_key=request.session.session_key,
             )
             if request.user.is_authenticated:
-                return redirect(
-                    "signup_resume_request",
-                    registry_code=registry_code,
-                    role=SignupWorkflow.ROLE_PATIENT,
-                )
+                return redirect("mnd_signup_resume_help")
             return redirect("signup_continue", signup_id=signup.pk)
     return render(
         request,
@@ -210,6 +282,7 @@ def patient_start(request, registry_code):
             "form": form,
             "show_contact": request.method == "POST" or "start" in request.GET,
             "registry_code": registry_code,
+            "carer_signup_enabled": settings.MND_CARER_SIGNUP_ENABLED,
         },
     )
 
@@ -227,15 +300,80 @@ def _supported_signup(signup):
     )
 
 
+@never_cache
+@csrf_protect
+@sensitive_post_parameters("token")
+@require_http_methods(["GET", "POST"])
 def patient_resume_link(request, signup_id):
-    response = core_resume_link(request, signup_id)
-    if response.status_code == 302 and response.get("Location") == reverse(
-        "signup_account_setup", args=[signup_id]
-    ):
+    conflict_template = None
+    if settings.MND_CARER_SIGNUP_ENABLED:
+        from mnd.views.carer_signup import CARER_SCHEMA
+        from mnd.views.signup_review import _link_for_draft
+
         signup = get_object_or_404(
             SignupWorkflow.objects.select_related("registry"), pk=signup_id
         )
-        if _supported_signup(signup):
+        if (
+            signup.registry.code == "mnd"
+            and signup.initiating_role == SignupWorkflow.ROLE_CARER
+            and signup.payload_schema == CARER_SCHEMA
+        ):
+            conflict_template = "signup/carer_account_conflict.html"
+        link = _link_for_draft(signup)
+        if (
+            request.method == "GET"
+            and signup.initiating_role == SignupWorkflow.ROLE_PATIENT
+            and signup.initiating_user_id is None
+            and link
+        ):
+            response = render(request, "signup/review_resume_link.html")
+            response["Referrer-Policy"] = "same-origin"
+            return response
+        if (
+            request.method == "POST"
+            and signup.initiating_role == SignupWorkflow.ROLE_PATIENT
+            and signup.initiating_user_id is None
+            and link
+            and request.user.is_authenticated
+        ):
+            return render(request, "signup/patient_account_setup_unavailable.html", status=409)
+    response = core_resume_link(
+        request, signup_id, account_conflict_template=conflict_template
+    )
+    if response.status_code == 302:
+        signup = get_object_or_404(
+            SignupWorkflow.objects.select_related("registry"), pk=signup_id
+        )
+        if (
+            settings.MND_CARER_SIGNUP_ENABLED
+            and signup.initiating_role == SignupWorkflow.ROLE_CARER
+        ):
+            from mnd.views.carer_signup import CARER_SCHEMA, _send_invitation
+
+            if signup.payload_schema == CARER_SCHEMA:
+                response["Location"] = reverse("signup_continue", args=[signup_id])
+                if (
+                    signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
+                    and signup.patient_review_state == SignupWorkflow.REVIEW_NOT_REQUIRED
+                ):
+                    try:
+                        sent = _send_invitation(request, signup)
+                    except ValidationError:
+                        logger.warning("Review invitation was unavailable")
+                        sent = False
+                    if not sent:
+                        response["Location"] += "?email_error=1"
+        elif (
+            response.get("Location") == reverse("signup_account_setup", args=[signup_id])
+            and _supported_signup(signup)
+        ):
+            if settings.MND_CARER_SIGNUP_ENABLED:
+                from mnd.views.signup_review import _link_for_draft
+                if _link_for_draft(signup):
+                    response["Location"] = reverse(
+                        "signup_continue", args=[signup_id]
+                    )
+                    return response
             response["Location"] = reverse("signup_continue", args=[signup_id])
     return response
 
@@ -250,6 +388,14 @@ def patient_account_setup(request, signup_id):
     signup = get_object_or_404(
         SignupWorkflow.objects.select_related("registry"), pk=signup_id
     )
+    if settings.MND_CARER_SIGNUP_ENABLED:
+        from mnd.views.signup_carer_access import ACCESS_SCHEMA
+        from mnd.views.signup_review import _link_for_draft, account_setup
+        link = _link_for_draft(signup)
+        if link:
+            if signup.payload_schema == ACCESS_SCHEMA:
+                return core_account_setup(request, signup_id)
+            return account_setup(request, signup, link)
     if not _supported_signup(signup):
         return core_account_setup(request, signup_id)
     if (
@@ -775,12 +921,63 @@ def _validate_payload(signup, payload):
 @require_http_methods(["GET", "POST"])
 def patient_continue_endpoint(request, signup_id):
     if request.method == "GET":
-        return core_continue_signup(request, signup_id)
+        try:
+            return core_continue_signup(request, signup_id)
+        except PermissionDenied:
+            if (
+                settings.SIGNUP_ACCESS_GATE_ENABLED
+                and not request.user.is_authenticated
+                and _is_mnd_signup(signup_id)
+            ):
+                return redirect("mnd_signup_resume_help")
+            raise
     signup = get_object_or_404(
         SignupWorkflow.objects.select_related("registry"), pk=signup_id
     )
+    anonymous = not request.user.is_authenticated
     if not can_access_draft(signup, request.session.session_key, request.user):
+        if (
+            settings.SIGNUP_ACCESS_GATE_ENABLED
+            and anonymous
+            and signup.registry.code == "mnd"
+        ):
+            return redirect("mnd_signup_resume_help")
         raise PermissionDenied
+    linked_review = False
+    if settings.MND_CARER_SIGNUP_ENABLED:
+        from mnd.views.carer_signup import CARER_SCHEMA, continue_carer
+        from mnd.views.signup_carer_access import ACCESS_SCHEMA, accept
+        from mnd.views.signup_review import (
+            _link_for_draft,
+            _authorize,
+            carer_access,
+            finalise_patient,
+            replacement_contact,
+            review,
+        )
+        if signup.payload_schema == CARER_SCHEMA:
+            return continue_carer(request, signup)
+        if signup.payload_schema == ACCESS_SCHEMA:
+            return accept(request, signup)
+        link = _link_for_draft(signup)
+        if link:
+            if link.source.patient_review_state == SignupWorkflow.REVIEW_PENDING:
+                return review(request, signup, link)
+            if signup.current_step == "replacement_contact":
+                return replacement_contact(request, signup, link)
+            if signup.current_step == "carer_access":
+                return carer_access(request, signup, link)
+            if request.POST.get("step") == "verified" and request.POST.get("action") == "finalise":
+                return finalise_patient(request, signup, link)
+            _authorize(request, signup, link.source)
+            linked_review = (
+                link.source.patient_review_state in (
+                    SignupWorkflow.REVIEW_APPROVED, SignupWorkflow.REVIEW_REJECTED,
+                )
+                and link.source.revision == link.source_revision
+            )
+            if not linked_review:
+                raise PermissionDenied
     if not _supported_signup(signup):
         return HttpResponse(
             _("Registration is not yet available. Please contact support."),
@@ -790,6 +987,7 @@ def patient_continue_endpoint(request, signup_id):
         signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
         and signup.email_state == SignupWorkflow.EMAIL_VERIFIED
         and signup.initiating_user_id is not None
+        and not linked_review
     ):
         return HttpResponse(
             _("This registration is locked after email verification."),
@@ -887,6 +1085,10 @@ def patient_continue_endpoint(request, signup_id):
                     "surname": values["surname"],
                     "phone": values["phone"],
                 }
+                if linked_review and normalize_email(
+                    form.cleaned_data["email"]
+                ) != signup.contact_email:
+                    form.add_error("email", _("Use the email address you verified."))
             if step == "consent":
                 if (
                     not isinstance(form, ConsentSelectionForm)
@@ -946,13 +1148,22 @@ def patient_continue_endpoint(request, signup_id):
                 )
                 with edit_transaction:
                     if signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED:
-                        reopen_signup_for_edit(
-                            signup,
-                            revision,
-                            session_key=request.session.session_key,
-                            actor=kwargs["actor"],
-                            allow_verified=True,
-                        )
+                        if linked_review:
+                            from rdrf.services.signup import (
+                                reopen_review_patient_for_edit,
+                            )
+                            reopen_review_patient_for_edit(
+                                signup, revision, kwargs["actor"],
+                                request.session.session_key,
+                            )
+                        else:
+                            reopen_signup_for_edit(
+                                signup,
+                                revision,
+                                session_key=request.session.session_key,
+                                actor=kwargs["actor"],
+                                allow_verified=True,
+                            )
                     if step == "contact":
                         update_signup_contact(
                             signup,
@@ -967,6 +1178,13 @@ def patient_continue_endpoint(request, signup_id):
                             signup, revision, payload, **kwargs
                         )
                 url = reverse("signup_continue", args=[signup.pk])
+                if (
+                    linked_review and not request.user.is_authenticated
+                    and step == "consent" and action == "continue"
+                ):
+                    return _submit_signup(
+                        request, signup, signup.revision, linked_review=True
+                    )
                 return redirect(
                     f"{url}?step={next_step}"
                     + ("&saved=1" if action == "save" else "")
@@ -980,6 +1198,7 @@ def patient_continue_endpoint(request, signup_id):
                 "registry_code": signup.registry.code,
                 "step": step,
                 "fatal_errors": exc.messages,
+                "invited_consent": linked_review and step == "consent",
             },
             status=409,
         )
@@ -1028,7 +1247,7 @@ def _send_verification_email(request, signup):
         return False
 
 
-def _submit_signup(request, signup, revision):
+def _submit_signup(request, signup, revision, *, linked_review=False):
     if signup.signup_state != SignupWorkflow.SIGNUP_DRAFT:
         return HttpResponse(
             _("Edit the answers before submitting them again."), status=409
@@ -1072,6 +1291,8 @@ def _submit_signup(request, signup, revision):
             },
             status=409,
         )
+    if linked_review and not request.user.is_authenticated:
+        return redirect("signup_account_setup", signup_id=signup.pk)
     if updated.email_state == SignupWorkflow.EMAIL_VERIFIED:
         sent = False
         email_already_verified = True
@@ -1103,6 +1324,11 @@ def _render_step(
 ):
     if step not in STEPS:
         return HttpResponse(_("Invalid registration step."), status=400)
+    invited_consent = (
+        settings.MND_CARER_SIGNUP_ENABLED
+        and step == "consent"
+        and hasattr(signup, "source_link")
+    )
     if step == "pending" and signup.signup_state != SignupWorkflow.SIGNUP_SUBMITTED:
         return redirect(
             f"{reverse('signup_continue', args=[signup.pk])}?step=consent"
@@ -1165,6 +1391,7 @@ def _render_step(
                     "registry_code": signup.registry.code,
                     "step": step,
                     "fatal_errors": exc.messages,
+                    "invited_consent": invited_consent,
                 },
                 status=503,
             )
@@ -1236,10 +1463,17 @@ def _render_step(
             "consent_sections": consent_sections,
             "consent_field_groups": consent_field_groups,
             "consent_changed": consent_changed,
+            "invited_consent": invited_consent,
             "review_groups": review_groups,
             "email_sent": email_sent or request.GET.get("sent") == "1",
             "email_already_verified": email_already_verified,
             "email_delivery_error": email_delivery_error,
+            "review_patient": (
+                settings.MND_CARER_SIGNUP_ENABLED
+                and step == "verified"
+                and signup.initiating_user_id is not None
+                and hasattr(signup, "source_link")
+            ),
         },
         status=status,
     )
@@ -1247,6 +1481,48 @@ def _render_step(
 
 @require_safe
 def continue_signup(request, signup):
+    linked_review = False
+    if settings.MND_CARER_SIGNUP_ENABLED:
+        from mnd.views.carer_signup import CARER_SCHEMA, continue_carer
+        from mnd.views.signup_carer_access import ACCESS_SCHEMA, accept
+        from mnd.views.signup_review import (
+            _link_for_draft,
+            carer_access,
+            replacement_contact,
+            review,
+        )
+
+        if signup.payload_schema == CARER_SCHEMA:
+            if (
+                request.user.is_authenticated
+                and signup.patient_user_id == request.user.pk
+                and signup.patient_review_state == SignupWorkflow.REVIEW_PENDING
+            ):
+                from rdrf.models.workflow_models import SignupReviewDraft
+
+                link = get_object_or_404(SignupReviewDraft, source=signup)
+                return redirect("signup_continue", signup_id=link.draft_id)
+            return continue_carer(request, signup)
+        if signup.payload_schema == ACCESS_SCHEMA:
+            return accept(request, signup)
+        link = _link_for_draft(signup)
+        if link:
+            if link.source.patient_review_state == SignupWorkflow.REVIEW_PENDING:
+                return review(request, signup, link)
+            if signup.current_step == "replacement_contact":
+                return replacement_contact(request, signup, link)
+            if signup.current_step == "carer_access":
+                return carer_access(request, signup, link)
+            from mnd.views.signup_review import _authorize
+            _authorize(request, signup, link.source)
+            linked_review = (
+                link.source.patient_review_state in (
+                    SignupWorkflow.REVIEW_APPROVED, SignupWorkflow.REVIEW_REJECTED,
+                )
+                and link.source.revision == link.source_revision
+            )
+            if not linked_review:
+                raise PermissionDenied
     if not _supported_signup(signup):
         return HttpResponse(
             _("Registration is not yet available. Please contact support."),
@@ -1256,7 +1532,7 @@ def continue_signup(request, signup):
         signup.signup_state == SignupWorkflow.SIGNUP_SUBMITTED
         and signup.email_state == SignupWorkflow.EMAIL_VERIFIED
         and (
-            signup.initiating_user_id is not None
+            (signup.initiating_user_id is not None and not linked_review)
             or request.GET.get("step")
             not in (*STEP_FORMS, "contact", "consent", "review")
         )

@@ -13,6 +13,7 @@ from .views.carer_registration_view import (
     CarerOperationsView,
     PatientCarerRegistrationView,
 )
+from .views.carer_signup import start as carer_signup_start
 from .views.health_check import health_check
 from .views.mnd_landing_view import LandingView
 from .views.mnd_patient_view import AddPatientView, PatientEditView
@@ -24,11 +25,28 @@ from .views.signup import (
     patient_continue_endpoint,
     patient_resume_link,
     registration,
+    signup_resume_help,
 )
 from .views.signup_admin import in_progress_signups
+from .views.signup_carer_access import resend as carer_access_resend
 
 # Any custom URLs go here before we include the TRRF urls
 urlpatterns = [
+    path(
+        "signup/resume/mnd/",
+        signup_resume_help,
+        name="mnd_signup_resume_help",
+    ),
+    path(
+        "signup/carer-access/<uuid:signup_id>/resend/",
+        carer_access_resend,
+        name="mnd_carer_access_resend",
+    ),
+    path(
+        "<str:registry_code>/signup/carer/",
+        carer_signup_start,
+        name="mnd_carer_signup_start",
+    ),
     path(
         "admin/mnd/in-progress-signups/",
         in_progress_signups,

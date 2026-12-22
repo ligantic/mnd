@@ -27,6 +27,9 @@ PROJECT_LOGO = env.get("project_logo", "images/mnd/MiNDAUS-Registry-Logo.png")
 # REGISTRATION_CLASS = "mnd.custom_registration.CustomRegistration"
 SIGNUP_ACCESS_GATE_ENABLED = env.get("signup_access_gate_enabled", True)
 SIGNUP_CONTINUE_HANDLER = "mnd.views.signup.continue_signup"
+MND_CARER_SIGNUP_ENABLED = env.get("mnd_carer_signup_enabled", False)
+MND_SIGNUP_CSRF_FALLBACK_VIEW = CSRF_FAILURE_VIEW
+CSRF_FAILURE_VIEW = "mnd.views.signup.signup_csrf_failure"
 
 VERSION = env.get("app_version", "%s (mnd)" % mnd.VERSION)
 
@@ -43,6 +46,7 @@ CSP_CHILD_SRC = ["'self'", "https://www.youtube.com"]
 # REGISTRATION_CLASS = 'mnd.registry.groups.registration.mnd_registration.MNDRegistration'
 
 STRONGHOLD_PUBLIC_URLS += (r"/(?P<registry_code>\w+)/carer_registration/?$",)
+STRONGHOLD_PUBLIC_URLS += (r"^/mnd/signup/carer/$",)
 
 SECURITY_WHITELISTED_URLS += MND_WHITELISTED_URLS
 

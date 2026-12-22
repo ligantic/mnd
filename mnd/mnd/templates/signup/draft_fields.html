@@ -1,0 +1,34 @@
+{% load i18n %}
+{% if step == "contact" %}<div class="mnd-contact-fields">{% endif %}
+{% for field in form %}
+  {% if is_carer and step == "details" and field.name == "given_name" %}<div class="mnd-contact-fields">{% endif %}
+  {% if field.name == "dob_day" %}<fieldset class="mb-3"><legend class="mnd-question-label">{% translate "Date of Birth" %}</legend><div class="mnd-date-fields">
+  {% elif field.name == "diagnosis_day" %}<fieldset class="mb-3"><legend class="mnd-question-label">{% translate "Date MND Confirmed" %}</legend><div class="mnd-date-fields">
+  {% elif field.name == "onset_day" %}<fieldset class="mb-3"><legend class="mnd-question-label">{% translate "Date of symptom onset" %}</legend><div class="mnd-date-fields">{% endif %}
+  {% if field.name == "sex" %}<div class="mnd-demographic-fields">{% endif %}
+  {% if field.name == "sex" or field.name == "indigenous" or field.name == "diagnosis_type" or field.name == "onset_site" or field.name == "clinics" or field.name == "other_option" %}
+    <fieldset class="mb-3"{% if field.help_text %} aria-describedby="{{ field.auto_id }}_helptext"{% endif %}><legend class="mnd-question-label">{{ field.label }}{% if field.field.signup_optional %} {% translate "(optional)" %}{% endif %}</legend>
+      {% if field.help_text %}<p class="form-text" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</p>{% endif %}
+      {% if field.name == "other_option" %}
+        <div data-exclusive-checkboxes>
+          {% for option in field %}{% if is_carer or option.data.value != "none" %}<label class="mnd-check-option">{{ option.tag }}<span>{{ option.choice_label }}</span></label>{% endif %}{% endfor %}
+        </div>
+      {% else %}
+        <div class="mnd-choice-list{% if field.name == 'clinics' %} mnd-clinic-options{% endif %}">
+          {% for option in field %}<label class="mnd-choice"{% if field.name == "diagnosis_type" or field.name == "onset_site" %}{% if option.data.value in field.field.signup_other_values %} data-signup-other{% endif %}{% endif %}>{{ option.tag }}<span>{{ option.choice_label }}</span></label>{% endfor %}
+        </div>
+      {% endif %}
+      {% if field.errors %}<div class="invalid-feedback d-block" role="alert">{{ field.errors }}</div>{% endif %}
+    </fieldset>
+  {% else %}
+    {% if field.name == "diagnosis_other" %}<div data-signup-other-for="diagnosis_type">
+    {% elif field.name == "onset_other" %}<div data-signup-other-for="onset_site">
+    {% elif field.name == "postcode" %}<div class="mnd-postcode-field">{% endif %}
+    {% include "signup/patient_field.html" %}
+    {% if field.name == "diagnosis_other" or field.name == "onset_other" or field.name == "postcode" %}</div>{% endif %}
+  {% endif %}
+  {% if is_carer and step == "details" and field.name == "surname" %}</div>{% endif %}
+  {% if field.name == "indigenous" %}</div>{% endif %}
+  {% if field.name == "dob_year" or field.name == "diagnosis_year" or field.name == "onset_year" %}</div></fieldset>{% endif %}
+{% endfor %}
+{% if step == "contact" %}</div>{% endif %}

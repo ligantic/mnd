@@ -1,0 +1,34 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n recaptcha_site_key %}
+
+{% block extrahead %}
+  {{ block.super }}
+  {% if not sent %}
+    {% get_current_language as LANGUAGE_CODE %}
+    <script src="https://www.recaptcha.net/recaptcha/api.js?hl={{ LANGUAGE_CODE }}"></script>
+  {% endif %}
+{% endblock %}
+
+{% block signup_content %}
+<section class="mnd-surface" aria-labelledby="resume-help-title">
+  <h2 class="h4" id="resume-help-title">{% translate "Continue your registration" %}</h2>
+  {% if sent %}
+    <p role="status">{% translate "If the details match an eligible registration, a link will be sent to the email address provided." %}</p>
+  {% else %}
+    <div class="alert alert-info" role="status">
+      {% translate "Your session may have ended, or you may need a secure link to continue." %}
+    </div>
+    <p>{% translate "Previously saved answers may be available. Answers entered since your last save were not saved." %}</p>
+    <p>{% translate "Request a secure link using the email address and surname used for your most recently updated registration." %}</p>
+    <form method="post">
+      {% csrf_token %}
+      {% include "signup/form_fields.html" %}
+      <div class="g-recaptcha mb-3 overflow-auto" data-sitekey="{% recaptcha_site_key %}"></div>
+      <p>{% translate "If you cannot complete the verification, contact the registry support team." %}</p>
+      <button class="btn mnd-btn-forward mnd-target" type="submit">{% translate "Request a link" %}</button>
+    </form>
+  {% endif %}
+  <p class="mt-3">{% translate "If you have an account, sign in before opening your secure link." %}</p>
+  <p class="mb-0">{% translate "If you need help with an invitation or cannot resume, contact" %} <a href="mailto:mindaus@mndaustralia.org.au">mindaus@mndaustralia.org.au</a>.</p>
+</section>
+{% endblock %}

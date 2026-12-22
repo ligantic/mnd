@@ -1,0 +1,17 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+{% block signup_content %}
+<section class="mnd-surface">
+  <h2 class="h4">{% translate "Carer access" %}</h2>
+  <p>{% translate "Approving answers does not give your carer access. Would you like to allow this carer ongoing access to your registry information?" %}</p>
+  <p>{{ source.payload.contact.given_name }} {{ source.payload.contact.surname }} ({{ source.contact_email }})</p>
+  <p>{% translate "The existing carer permissions include the ability to sign consent on your behalf." %}</p>
+  <form method="post" class="d-flex flex-wrap gap-2">
+    {% csrf_token %}
+    <input type="hidden" name="revision" value="{{ draft.revision }}">
+    <input type="hidden" name="source_revision" value="{{ source.revision }}">
+    <button class="btn btn-primary mnd-target" name="access" value="yes">{% translate "Yes, allow carer access" %}</button>
+    <button class="btn btn-outline-primary mnd-target" name="access" value="no">{% translate "No, not now" %}</button>
+  </form>
+</section>
+{% endblock %}

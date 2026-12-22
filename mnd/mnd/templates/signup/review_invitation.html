@@ -1,0 +1,24 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+{% block signup_content %}
+{% if fatal_errors %}
+  <div class="alert alert-danger" role="alert">{% for error in fatal_errors %}<p>{{ error }}</p>{% endfor %}</div>
+{% else %}
+  <section class="mnd-surface">
+    <h2 class="h4">{% translate "Review the information submitted for you" %}</h2>
+    <p>{% blocktranslate with name=source.payload.contact.given_name %}{{ name }} has started a MiNDAUS registration for you. Please check the information they entered below. You can approve it or enter your own answers instead.{% endblocktranslate %}</p>
+    <p>{% translate "Approving these answers is separate from consent and permission for carer access." %}</p>
+    {% for group in groups %}
+      <h3 class="h5">{{ group.title }}</h3>
+      <dl class="row">{% for item in group.items %}<dt class="col-md-5">{{ item.label }}</dt><dd class="col-md-7">{{ item.value }}</dd>{% endfor %}</dl>
+    {% endfor %}
+  </section>
+  <form method="post" class="d-flex flex-wrap justify-content-between gap-2 mt-3">
+    {% csrf_token %}
+    <input type="hidden" name="revision" value="{{ draft.revision }}">
+    <input type="hidden" name="source_revision" value="{{ source.revision }}">
+    <button class="btn btn-outline-primary mnd-target" name="decision" value="rejected">{% translate "Reject and enter my own answers" %}</button>
+    <button class="btn btn-primary mnd-target" name="decision" value="approved">{% translate "Approve these answers" %}</button>
+  </form>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,15 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+{% block signup_content %}
+<section class="mnd-surface">
+  <h2 class="h4">{% translate "Contact information" %}</h2>
+  <p>{% translate "You rejected the proposed answers. Enter your own information; the carer's answers have not been copied." %}</p>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="revision" value="{{ draft.revision }}">
+    {% if form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+    {% for field in form %}{% include "signup/patient_field.html" %}{% endfor %}
+    <button class="btn mnd-btn-forward mnd-target">{% translate "Continue" %}</button>
+  </form>
+</section>
+{% endblock %}

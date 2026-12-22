@@ -7,6 +7,7 @@ from django.core.exceptions import ValidationError
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from rdrf.models.definition.models import CommonDataElement
+from rdrf.services.signup import normalize_email
 from registry.groups.models import WorkingGroup
 from registry.patients.models import Patient
 
@@ -110,6 +111,35 @@ class PatientDetailsForm(DraftForm):
         if dob and dob >= timezone.localdate():
             self.add_error(None, _("Date of birth must be before today."))
         return cleaned
+
+
+class CarerPatientDetailsForm(PatientDetailsForm):
+    given_name = forms.CharField(label=_("Participant given name"), max_length=30)
+    surname = forms.CharField(label=_("Participant surname"), max_length=30)
+    email = forms.EmailField(label=_("Participant email address"))
+    field_order = (
+        "given_name",
+        "surname",
+        "email",
+        "dob_day",
+        "dob_month",
+        "dob_year",
+        "postcode",
+        "sex",
+        "indigenous",
+    )
+
+    def __init__(self, *args, carer_email, **kwargs):
+        self.carer_email = normalize_email(carer_email)
+        super().__init__(*args, **kwargs)
+
+    def clean_email(self):
+        email = self.cleaned_data.get("email", "")
+        if email and normalize_email(email) == self.carer_email:
+            raise ValidationError(
+                _("The participant must have a different email address.")
+            )
+        return normalize_email(email)
 
 
 def cde_choices(code):

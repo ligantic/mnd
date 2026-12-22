@@ -1,0 +1,14 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+{% block signup_content %}
+<section class="mnd-surface">
+  <h2 class="h4">{% translate "Carer access invitation" %}</h2>
+  <p>{{ participant.given_name }} {{ participant.surname }}</p>
+  <p>{% translate "The participant has chosen you as their carer. Accept to activate the existing carer permissions for their registry information, including consent signing." %}</p>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="revision" value="{{ signup.revision }}">
+    <button class="btn btn-primary mnd-target">{% translate "Accept carer access" %}</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n recaptcha_site_key %}
+{% block extrahead %}
+  {{ block.super }}
+  {% get_current_language as LANGUAGE_CODE %}
+  <script src="https://www.recaptcha.net/recaptcha/api.js?hl={{ LANGUAGE_CODE }}"></script>
+{% endblock %}
+{% block signup_content %}
+<section class="mnd-surface">
+  <h2 class="h4">{% translate "Carer contact information" %}</h2>
+  <p>{% translate "Use your own email address. You will need to verify it before the participant is invited." %}</p>
+  {% if user.is_authenticated %}<p>{% translate "After saving, request the email link and open it while signed in." %}</p>{% endif %}
+  <form method="post">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+    <div class="mnd-contact-fields">{% for field in form %}{% include "signup/patient_field.html" %}{% endfor %}</div>
+    <div class="g-recaptcha mb-3 overflow-auto" data-sitekey="{% recaptcha_site_key %}"></div>
+    <button class="btn mnd-btn-forward mnd-target" type="submit">{% translate "Continue" %}</button>
+    <a class="btn btn-outline-primary mnd-target" href="{% url 'registration_register' registry_code %}">{% translate "Back" %}</a>
+  </form>
+</section>
+{% endblock %}

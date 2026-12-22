@@ -1,0 +1,19 @@
+{% extends "signup/patient_base.html" %}
+{% load i18n %}
+{% block signup_content %}
+<section class="mnd-surface">
+  <h2 class="h4">{% translate "Registration complete" %}</h2>
+  {% if carer_requested %}
+    {% if sent %}
+      <p>{% translate "An invitation has been sent to your chosen carer." %}</p>
+    {% else %}
+      <div class="alert alert-danger" role="alert">{% translate "Your registration is complete, but the carer invitation could not be sent. Please try again or contact support." %}</div>
+      <form method="post" action="{% url 'mnd_carer_access_resend' signup.pk %}">
+        {% csrf_token %}
+        <button class="btn btn-outline-primary mnd-target">{% translate "Send carer invitation" %}</button>
+      </form>
+    {% endif %}
+  {% endif %}
+  <a class="btn btn-primary mnd-target" href="{% url 'login_router' %}">{% translate "Continue" %}</a>
+</section>
+{% endblock %}

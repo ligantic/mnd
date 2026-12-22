@@ -1,0 +1,23 @@
+{% extends "signup/base.html" %}
+{% load i18n static %}
+{% block in_context_translation %}{% endblock %}
+{% block extrahead %}
+  {{ block.super }}
+  <meta name="referrer" content="same-origin">
+{% endblock %}
+{% block content %}
+<main class="card">
+  <div class="card-header"><h1 class="h5 mb-0">{% translate "Continue registration" %}</h1></div>
+  <div class="card-body">
+    <p>{% translate "Verify your email address to review the information submitted for you." %}</p>
+    <p>{% translate "If you already have an account, contact support rather than creating another account." %}</p>
+    <form method="post" id="resume-form">
+      {% csrf_token %}
+      <input type="hidden" name="token" id="resume-token">
+      <button type="submit" class="btn btn-primary">{% translate "Continue" %}</button>
+    </form>
+    <noscript>{% translate "JavaScript is required to use this link." %}</noscript>
+    <script src="{% static 'js/signup_resume.js' %}?v=2"></script>
+  </div>
+</main>
+{% endblock %}

@@ -1,7 +1,9 @@
 import csv
 import io
 import os
+import re
 import runpy
+import smtplib
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
@@ -44,7 +46,7 @@ from rdrf.models.definition.models import (
     RegistryForm,
     Section,
 )
-from rdrf.models.workflow_models import SignupWorkflow
+from rdrf.models.workflow_models import SignupReviewDraft, SignupWorkflow
 from rdrf.services.signup import (
     create_signup,
     create_verified_signup_account,
@@ -62,6 +64,7 @@ from report.report_builder import ReportBuilder
 from report.schema import create_dynamic_schema
 
 from mnd.forms.signup import (
+    CarerPatientDetailsForm,
     ClinicForm,
     ConsentSelectionForm,
     MNDDetailsForm,
@@ -97,12 +100,289 @@ class SignupGateSettingsTests(SimpleTestCase):
                 self.assertIs(loaded["SIGNUP_ACCESS_GATE_ENABLED"], expected)
 
 
+class SignupDraftLayoutTests(SimpleTestCase):
+    def test_details_use_shared_date_and_demographic_layout(self):
+        for is_carer, form in (
+            (False, PatientDetailsForm()),
+            (True, CarerPatientDetailsForm(carer_email="carer@example.test")),
+        ):
+            with self.subTest(is_carer=is_carer):
+                html = render_to_string(
+                    "signup/draft_fields.html",
+                    {"step": "details", "form": form, "is_carer": is_carer},
+                )
+                self.assertIn('<legend class="mnd-question-label">Date of Birth</legend>', html)
+                self.assertIn('class="mnd-date-fields"', html)
+                self.assertIn('class="mnd-demographic-fields"', html)
+                self.assertEqual(html.count('class="mnd-choice"'), 6)
+                if is_carer:
+                    self.assertIn('class="mnd-contact-fields"', html)
+                    self.assertIn('name="email"', html)
+
+    @patch("rdrf.templatetags.get_most_relevant_registry.Registry.objects.all")
+    def test_carer_steps_include_navigation_and_field_scripts(self, registries):
+        registries.return_value.count.return_value = 0
+        signup = SimpleNamespace(pk=uuid4(), revision=1, initiating_user_id=None)
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+        for step, script in (
+            ("details", None),
+            ("diagnosis", "js/signup-patient-details.js"),
+            ("clinic", "js/signup-clinic.js"),
+        ):
+            with self.subTest(step=step):
+                html = render_to_string(
+                    "signup/carer_continue.html",
+                    {"step": step, "signup": signup, "form": []},
+                    request=request,
+                )
+                self.assertIn('aria-label="Registration steps"', html)
+                self.assertIn(f'href="?step={step}" aria-current="step"', html)
+                self.assertIn('5. Review', html)
+                self.assertNotIn('5. Consent', html)
+                if script:
+                    self.assertIn(script, html)
+                if step == "clinic":
+                    self.assertIn('name="other_option_touched"', html)
+
+
+@override_settings(
+    SIGNUP_ACCESS_GATE_ENABLED=True,
+    MND_CARER_SIGNUP_ENABLED=True,
+    CSRF_FAILURE_VIEW="mnd.views.signup.signup_csrf_failure",
+    MND_SIGNUP_CSRF_FALLBACK_VIEW="django.views.csrf.csrf_failure",
+)
+class SignupSessionRecoveryTests(SimpleTestCase):
+    def setUp(self):
+        self.signup_id = uuid4()
+        self.factory = RequestFactory()
+
+    def request(self, method, session_key=None, authenticated=False):
+        path = reverse("signup_continue", args=[self.signup_id])
+        request = getattr(self.factory, method)(path)
+        request.user = SimpleNamespace(is_authenticated=authenticated)
+        request.session = SimpleNamespace(session_key=session_key)
+        request.resolver_match = SimpleNamespace(
+            func=patient_continue_endpoint,
+            kwargs={"signup_id": str(self.signup_id)},
+        )
+        return request
+
+    @patch("mnd.views.signup._is_mnd_signup", return_value=True)
+    @patch("mnd.views.signup.core_continue_signup", side_effect=PermissionDenied)
+    def test_anonymous_get_redirects_but_other_denials_remain_forbidden(
+        self, continuation, is_mnd
+    ):
+        response = patient_continue_endpoint(self.request("get"), self.signup_id)
+        self.assertRedirects(
+            response, reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
+        response = patient_continue_endpoint(
+            self.request("get", session_key="another-session"), self.signup_id
+        )
+        self.assertRedirects(
+            response, reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
+        with self.assertRaises(PermissionDenied):
+            patient_continue_endpoint(self.request("get", authenticated=True), self.signup_id)
+        is_mnd.return_value = False
+        with self.assertRaises(PermissionDenied):
+            patient_continue_endpoint(self.request("get"), self.signup_id)
+
+    @patch("mnd.views.signup.update_signup_payload")
+    @patch("mnd.views.signup.can_access_draft", return_value=False)
+    @patch("mnd.views.signup.get_object_or_404")
+    def test_lost_session_post_does_not_save(self, get_signup, access, save):
+        get_signup.return_value = SimpleNamespace(
+            registry=SimpleNamespace(code="mnd")
+        )
+        request = self.request("post")
+        request._dont_enforce_csrf_checks = True
+        response = patient_continue_endpoint(request, self.signup_id)
+        self.assertRedirects(
+            response, reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
+        save.assert_not_called()
+        get_signup.return_value.registry.code = "other"
+        with self.assertRaises(PermissionDenied):
+            patient_continue_endpoint(request, self.signup_id)
+
+    @patch("mnd.views.signup.can_access_draft", return_value=False)
+    @patch("mnd.views.signup.get_object_or_404")
+    def test_expired_session_is_loaded_before_authorization(
+        self, get_signup, access
+    ):
+        get_signup.return_value = SimpleNamespace(
+            registry=SimpleNamespace(code="mnd")
+        )
+        request = self.request("post", session_key="expired")
+        request._dont_enforce_csrf_checks = True
+
+        class ExpiredUser:
+            @property
+            def is_authenticated(self):
+                request.session.session_key = None
+                return False
+
+        request.user = ExpiredUser()
+        response = patient_continue_endpoint(request, self.signup_id)
+        self.assertEqual(response.status_code, 302)
+        self.assertIsNone(access.call_args.args[1])
+
+    @patch("mnd.views.signup.import_string")
+    @patch("mnd.views.signup._is_mnd_signup", return_value=True)
+    @patch("mnd.views.signup.get_object_or_404")
+    def test_csrf_failure_redirects_only_anonymous_mnd_signup(
+        self, get_signup, is_mnd, import_view
+    ):
+        fallback = import_view.return_value
+        fallback.return_value = HttpResponse(status=403)
+        request = self.request("post")
+        response = patient_continue_endpoint(request, self.signup_id)
+        self.assertRedirects(
+            response, reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
+        get_signup.assert_not_called()
+        for request, belongs_to_mnd in (
+            (self.request("post", authenticated=True), True),
+            (self.request("post"), False),
+        ):
+            is_mnd.return_value = belongs_to_mnd
+            with self.subTest(request=request, belongs_to_mnd=belongs_to_mnd):
+                self.assertEqual(
+                    patient_continue_endpoint(request, self.signup_id).status_code,
+                    403,
+                )
+        get_signup.assert_not_called()
+        request = self.request("post")
+        request.resolver_match.func = lambda request: None
+        self.assertEqual(
+            patient_continue_endpoint(request, self.signup_id).status_code, 403
+        )
+        with override_settings(SIGNUP_ACCESS_GATE_ENABLED=False):
+            self.assertEqual(
+                patient_continue_endpoint(self.request("post"), self.signup_id).status_code,
+                403,
+            )
+
+    @patch("rdrf.templatetags.get_most_relevant_registry.Registry.objects.all")
+    @patch("mnd.views.signup.get_object_or_404")
+    def test_recovery_page_offers_one_resume_form(
+        self, get_registry, registries
+    ):
+        registries.return_value.count.return_value = 0
+        get_registry.return_value.has_feature.return_value = True
+        request = self.request("get")
+        request.user = AnonymousUser()
+        response = signup_views.signup_resume_help(request)
+        self.assertContains(response, 'name="email"')
+        self.assertContains(response, 'name="surname"')
+        self.assertContains(response, "Request a link")
+        self.assertNotContains(response, "Continue as a participant")
+        self.assertNotContains(response, "Continue as a carer")
+        self.assertContains(response, "since your last save were not saved")
+
+    @patch("rdrf.templatetags.get_most_relevant_registry.Registry.objects.all")
+    @patch("mnd.views.signup.get_object_or_404")
+    @patch("mnd.views.signup.validate_recaptcha", return_value={"success": True})
+    @patch("mnd.views.signup.request_resume")
+    def test_submitted_resume_request_does_not_show_session_expiry_notice(
+        self, send_resume, captcha, get_registry, registries
+    ):
+        registries.return_value.count.return_value = 0
+        get_registry.return_value.has_feature.return_value = True
+        request = self.factory.post(
+            reverse("mnd_signup_resume_help"),
+            {
+                "email": "synthetic@example.test",
+                "surname": "Example",
+                "g-recaptcha-response": "synthetic",
+            },
+        )
+        request.user = AnonymousUser()
+        request._dont_enforce_csrf_checks = True
+        for matched in (True, False):
+            with self.subTest(matched=matched):
+                send_resume.return_value = matched
+                response = signup_views.signup_resume_help(request)
+                self.assertContains(response, "If the details match an eligible registration")
+                self.assertNotContains(response, "Your session may have ended")
+                self.assertNotContains(response, "since your last save were not saved")
+
+    @patch("mnd.views.signup.render")
+    @patch("mnd.views.signup.request_resume")
+    @patch("mnd.views.signup.validate_recaptcha", return_value={"success": True})
+    @patch("mnd.views.signup.get_object_or_404")
+    def test_resume_request_uses_enabled_roles_and_neutral_response(
+        self, get_registry, captcha, send_resume, render
+    ):
+        registry = get_registry.return_value
+        registry.has_feature.return_value = True
+        send_resume.return_value = False
+        render.return_value = HttpResponse()
+        for carer_enabled, roles in (
+            (True, ["patient", "carer"]), (False, ["patient"])
+        ):
+            request = self.factory.post(
+                reverse("mnd_signup_resume_help"),
+                {
+                    "email": "synthetic@example.test",
+                    "surname": "Example",
+                    "g-recaptcha-response": "synthetic",
+                },
+            )
+            request._dont_enforce_csrf_checks = True
+            with self.subTest(carer_enabled=carer_enabled), override_settings(
+                MND_CARER_SIGNUP_ENABLED=carer_enabled
+            ):
+                signup_views.signup_resume_help(request)
+                self.assertEqual(send_resume.call_args.kwargs["candidate_roles"], roles)
+                self.assertEqual(send_resume.call_args.args[1], None)
+                self.assertTrue(render.call_args.args[2]["sent"])
+
+    @patch("mnd.views.signup.render", return_value=HttpResponse())
+    @patch("mnd.views.signup.request_resume")
+    @patch("mnd.views.signup.get_object_or_404")
+    def test_resume_request_requires_recaptcha(self, get_registry, send_resume, render):
+        get_registry.return_value.has_feature.return_value = True
+        request = self.factory.post(
+            reverse("mnd_signup_resume_help"),
+            {"email": "synthetic@example.test", "surname": "Example"},
+        )
+        request._dont_enforce_csrf_checks = True
+        signup_views.signup_resume_help(request)
+        send_resume.assert_not_called()
+        self.assertTrue(render.call_args.args[2]["form"].non_field_errors())
+
+
 @override_settings(
     SIGNUP_ACCESS_GATE_ENABLED=True,
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     DEFAULT_FROM_EMAIL="registry@example.com",
 )
 class SignupResumeEmailTests(SimpleTestCase):
+    @patch("rdrf.services.signup.send_mail", return_value=0)
+    @patch("rdrf.services.signup.make_full_url", return_value="https://example.com/")
+    @patch("rdrf.services.signup.issue_resume_token", return_value="synthetic")
+    @patch("rdrf.services.signup.find_resume_signup")
+    @patch("rdrf.services.signup._resume_rate_limit", return_value=True)
+    @patch("rdrf.services.signup.SignupResumeRateLimit.objects")
+    def test_delivery_failure_is_not_reported_as_success(
+        self, limits, rate_limit, find_signup, issue_token, full_url, send_mail
+    ):
+        find_signup.return_value = SimpleNamespace(
+            pk=uuid4(), contact_email="synthetic@example.com"
+        )
+        registry = SimpleNamespace(has_feature=lambda feature: True)
+        with self.assertRaises(smtplib.SMTPException):
+            request_resume(
+                registry, "patient", "synthetic@example.com", "Example", "127.0.0.1"
+            )
+
     @patch("rdrf.services.signup.make_full_url")
     @patch("rdrf.services.signup.issue_resume_token")
     @patch("rdrf.services.signup.find_resume_signup")
@@ -280,6 +560,7 @@ class SignupReopenSecurityTests(SimpleTestCase):
         )
         locked = SimpleNamespace(
             pk=signup_id,
+            initiating_role=SignupWorkflow.ROLE_PATIENT,
             signup_state=SignupWorkflow.SIGNUP_SUBMITTED,
             email_state=SignupWorkflow.EMAIL_UNVERIFIED,
             initiating_user_id=None,
@@ -312,6 +593,7 @@ class SignupReopenSecurityTests(SimpleTestCase):
         self, workflow_objects, can_access, audit_events
     ):
         locked = SimpleNamespace(
+            initiating_role=SignupWorkflow.ROLE_PATIENT,
             signup_state=SignupWorkflow.SIGNUP_SUBMITTED,
             email_state=SignupWorkflow.EMAIL_VERIFIED,
             initiating_user_id=None,
@@ -581,7 +863,11 @@ class PatientSignupTests(TestCase):
         self.assertContains(
             self.client.get(response.url), "Participant Details"
         )
-        self.assertEqual(Client().get(response.url).status_code, 403)
+        self.assertRedirects(
+            Client().get(response.url),
+            reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
         verify.assert_called_once_with("test-captcha")
 
         other = Client()
@@ -773,7 +1059,11 @@ class PatientSignupTests(TestCase):
             "email": "new@example.com",
             "phone": "12345",
         }
-        self.assertEqual(Client().post(url, data).status_code, 403)
+        self.assertRedirects(
+            Client().post(url, data),
+            reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
         self.assertEqual(self.client.post(url, data).status_code, 302)
         signup.refresh_from_db()
         self.assertEqual(signup.contact_email, "new@example.com")
@@ -1002,14 +1292,22 @@ class PatientSignupTests(TestCase):
             "physician": "Synthetic physician",
         }
         stranger = Client()
-        self.assertEqual(stranger.post(url, clinic_data).status_code, 403)
+        self.assertRedirects(
+            stranger.post(url, clinic_data),
+            reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
         token = issue_resume_token(signup)
         response = stranger.post(
             reverse("signup_resume_link", args=[signup.pk]), {"token": token}
         )
         self.assertRedirects(response, url, fetch_redirect_response=False)
         self.assertContains(stranger.get(url), "Synthetic clinic")
-        self.assertEqual(self.client.post(url, clinic_data).status_code, 403)
+        self.assertRedirects(
+            self.client.post(url, clinic_data),
+            reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
         invalid = stranger.post(url, {**clinic_data, "clinics": ["999999"]})
         self.assertContains(invalid, "Select a valid choice")
         signup.refresh_from_db()
@@ -2046,6 +2344,7 @@ class PatientDraftValidationTests(SimpleTestCase):
             }
         ]
     )
+    @override_settings(MND_CARER_SIGNUP_ENABLED=True)
     def test_consent_and_review_templates_use_configured_copy_and_actions(self):
         question = SimpleNamespace(
             code="IhaveRead",
@@ -2097,6 +2396,8 @@ class PatientDraftValidationTests(SimpleTestCase):
             "/static/docs/synthetic-consent.pdf", consent_html
         )
         self.assertIn("consent_1ReadPDF_IhaveRead", consent_html)
+        self.assertIn("Registration steps", consent_html)
+        self.assertIn("Continue to review", consent_html)
         self.assertIn(
             '<legend class="visually-hidden">How would you like to decide?</legend>',
             consent_html,
@@ -2114,6 +2415,48 @@ class PatientDraftValidationTests(SimpleTestCase):
             r'<label class="mnd-choice mnd-consent-option">'
             r'<input type="radio" name="mode" value="individual"',
         )
+
+        invited_signup = SimpleNamespace(
+            **vars(common["signup"]),
+            registry=SimpleNamespace(code="mnd"),
+            source_link=object(),
+        )
+        invited_response = signup_views._render_step(
+            self.request({}),
+            invited_signup,
+            "consent",
+            form=form,
+            consent_sections=[section],
+        )
+        invited_html = invited_response.content.decode()
+        self.assertIn("Synthetic participant information", invited_html)
+        self.assertIn("consent_1ReadPDF_IhaveRead", invited_html)
+        self.assertIn("Confirm consent and continue", invited_html)
+        self.assertIn('name="action" value="continue"', invited_html)
+        self.assertIn("Save and continue later", invited_html)
+        self.assertNotIn("Registration steps", invited_html)
+        self.assertNotIn("Continue to review", invited_html)
+        self.assertNotIn("?step=clinic", invited_html)
+        with override_settings(MND_CARER_SIGNUP_ENABLED=False):
+            disabled_html = signup_views._render_step(
+                self.request({}),
+                invited_signup,
+                "consent",
+                form=form,
+                consent_sections=[section],
+            ).content.decode()
+        self.assertIn("Registration steps", disabled_html)
+        self.assertIn("Continue to review", disabled_html)
+        with patch(
+            "mnd.views.signup._consent_form",
+            side_effect=ValidationError("Synthetic consent unavailable"),
+        ):
+            error_response = signup_views._render_step(
+                self.request({}), invited_signup, "consent"
+            )
+        self.assertEqual(error_response.status_code, 503)
+        self.assertIn(b"Synthetic consent unavailable", error_response.content)
+        self.assertNotIn(b"Registration steps", error_response.content)
 
         review_html = render_to_string(
             "signup/patient_continue.html",
@@ -2262,10 +2605,13 @@ class PatientDraftValidationTests(SimpleTestCase):
     @patch("mnd.views.signup.get_object_or_404")
     def test_unauthorized_post_cannot_save(self, get_signup, access, save):
         get_signup.return_value = self.signup
-        with self.assertRaises(PermissionDenied):
-            patient_continue_endpoint(
-                self.request({"step": "details"}), self.signup.pk
-            )
+        response = patient_continue_endpoint(
+            self.request({"step": "details"}), self.signup.pk
+        )
+        self.assertRedirects(
+            response, reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
         save.assert_not_called()
 
     @patch("mnd.views.signup._send_verification_email")
@@ -2279,8 +2625,12 @@ class PatientDraftValidationTests(SimpleTestCase):
             {"step": "review", "action": "submit", "revision": "1"},
             {"step": "pending", "action": "resend", "revision": "1"},
         ):
-            with self.subTest(data=data), self.assertRaises(PermissionDenied):
-                patient_continue_endpoint(self.request(data), self.signup.pk)
+            with self.subTest(data=data):
+                response = patient_continue_endpoint(self.request(data), self.signup.pk)
+                self.assertRedirects(
+                    response, reverse("mnd_signup_resume_help"),
+                    fetch_redirect_response=False,
+                )
         send_email.assert_not_called()
 
     @patch("mnd.views.signup.update_signup_payload")
@@ -2416,3 +2766,548 @@ class PatientDraftValidationTests(SimpleTestCase):
         )
         self.assertEqual(response.status_code, 400)
         save.assert_not_called()
+
+
+@override_settings(
+    MND_CARER_SIGNUP_ENABLED=True,
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_FROM_EMAIL="registry@example.com",
+)
+class CarerSignupJourneyTests(PatientAccountCreationTests):
+    def setUp(self):
+        super().setUp()
+        Group.objects.get_or_create(name="Carer")
+
+    def _email_token(self):
+        link = re.search(r"https?://\S+", mail.outbox[-1].body).group()
+        return link.split("#", 1)[1]
+
+    @patch("mnd.views.carer_signup._send_invitation")
+    def test_existing_email_is_reported_only_after_valid_carer_link(self, invite):
+        get_user_model().objects.create_user(
+            username="existing-carer",
+            email="carer@example.test",
+            password="Purple!Door52",
+            is_active=True,
+        )
+        source = create_signup(
+            self.registry,
+            SignupWorkflow.ROLE_CARER,
+            "CARER@example.test",
+            "Carer",
+            "mnd.carer.v1",
+            payload={"contact": {"given_name": "Synthetic", "surname": "Carer", "phone": ""}},
+        )
+        source.signup_state = SignupWorkflow.SIGNUP_SUBMITTED
+        source.save(update_fields=["signup_state"])
+        token = issue_resume_token(source)
+        url = reverse("signup_resume_link", args=[source.pk])
+        initial_hash = source.original_session_key_hash
+        self.assertNotContains(
+            self.client.get(url), "associated with an existing account"
+        )
+        invalid = self.client.post(url, {"token": "invalid"})
+        self.assertContains(invalid, "This link could not be used")
+        self.assertNotContains(invalid, "associated with an existing account")
+        self.assertIsNone(source.resume_tokens.get().used_at)
+
+        response = self.client.post(url, {"token": token})
+        self.assertContains(
+            response, "associated with an existing account", status_code=409
+        )
+        self.assertContains(response, "MiNDAUS Data Curator", status_code=409)
+        self.assertEqual(response["Referrer-Policy"], "same-origin")
+        source.refresh_from_db()
+        self.assertEqual(source.email_state, SignupWorkflow.EMAIL_UNVERIFIED)
+        self.assertIsNone(source.initiating_user_id)
+        self.assertEqual(source.original_session_key_hash, initial_hash)
+        self.assertIsNotNone(source.resume_tokens.get().used_at)
+        self.assertTrue(source.audit_events.filter(action="resume_account_conflict").exists())
+        invite.assert_not_called()
+        replay = self.client.post(url, {"token": token})
+        self.assertContains(replay, "This link could not be used")
+        self.assertNotContains(replay, "associated with an existing account")
+
+    def _create_proposal(self, existing_carer=False, stop_after_invitation=False):
+        if existing_carer:
+            carer = get_user_model().objects.create_user(
+                username="carer@example.com", email="carer@example.com",
+                password="Purple!Door52", is_active=True,
+            )
+            carer.registry.add(self.registry)
+            carer.groups.add(Group.objects.get(name="Carer"))
+            self.client.force_login(carer)
+        url = reverse("mnd_carer_signup_start", args=["mnd"])
+        with patch(
+            "mnd.views.carer_signup.validate_recaptcha",
+            return_value={"success": True},
+        ):
+            response = self.client.post(url, {
+                "given_name": "Synthetic", "surname": "Carer",
+                "email": "carer@example.com", "phone": "",
+                "g-recaptcha-response": "synthetic",
+            })
+        self.assertEqual(response.status_code, 302)
+        source = SignupWorkflow.objects.get(payload_schema="mnd.carer.v1")
+        url = reverse("signup_continue", args=[source.pk])
+        if existing_carer:
+            with patch(
+                "mnd.views.signup.validate_recaptcha",
+                return_value={"success": True},
+            ):
+                response = self.client.post(
+                    reverse("mnd_signup_resume_help"),
+                    {
+                        "email": "carer@example.com", "surname": "Carer",
+                        "g-recaptcha-response": "synthetic",
+                    },
+                )
+            self.assertEqual(response.status_code, 200)
+            response = self.client.post(
+                reverse("signup_resume_link", args=[source.pk]),
+                {"token": self._email_token()},
+            )
+            self.assertEqual(response.status_code, 302)
+        steps = [
+            ("details", {
+                "given_name": "Proposed", "surname": "Patient",
+                "email": "patient@example.com",
+                "dob_day": "2", "dob_month": "1", "dob_year": "2000",
+                "sex": "2", "postcode": "4000", "indigenous": "prefer_not",
+            }),
+            ("diagnosis", {
+                "diagnosis_year": "2020", "diagnosis_type": "synthetic",
+            }),
+            ("clinic", {
+                "clinics": [str(self.clinic.pk)], "other_option": "none",
+                "physician": "Synthetic physician",
+            }),
+        ]
+        for step, values in steps:
+            source.refresh_from_db()
+            response = self.client.post(url, {
+                **values, "step": step, "action": "continue",
+                "revision": source.revision,
+            })
+            self.assertEqual(response.status_code, 302, response.content[:2000])
+        source.refresh_from_db()
+        response = self.client.post(url, {
+            "step": "review", "action": "submit", "revision": source.revision,
+        })
+        self.assertEqual(response.status_code, 200, response.content[:2000])
+        if not existing_carer:
+            self.assertEqual(len(mail.outbox), 1)
+            self.assertEqual(mail.outbox[-1].to, ["carer@example.com"])
+            token = self._email_token()
+            response = self.client.post(
+                reverse("signup_resume_link", args=[source.pk]), {"token": token}
+            )
+            self.assertEqual(response.status_code, 302)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(mail.outbox[-1].to, ["patient@example.com"])
+        draft = SignupReviewDraft.objects.get(source=source).draft
+        if stop_after_invitation:
+            return source, draft, self._email_token()
+        participant = Client()
+        response = participant.post(
+            reverse("signup_resume_link", args=[draft.pk]),
+            {"token": self._email_token()},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], reverse("signup_continue", args=[draft.pk]))
+        response = participant.post(
+            reverse("signup_account_setup", args=[draft.pk]),
+            {"new_password1": "Purple!Door52", "new_password2": "Purple!Door52",
+             "revision": draft.revision},
+        )
+        self.assertEqual(response.status_code, 409, response.content[:2000])
+        source.refresh_from_db()
+        draft.refresh_from_db()
+        self.assertIsNone(source.patient_user_id)
+        return source, draft, participant
+
+    def _complete_participant(self, draft, participant):
+        draft.refresh_from_db()
+        return participant.post(
+            reverse("signup_account_setup", args=[draft.pk]),
+            {"new_password1": "Purple!Door52", "new_password2": "Purple!Door52",
+             "revision": draft.revision},
+        )
+
+    def test_rejection_starts_independent_patient_entry(self):
+        source, draft, participant = self._create_proposal()
+        url = reverse("signup_continue", args=[draft.pk])
+        self.assertRedirects(
+            Client().get(url),
+            reverse("mnd_signup_resume_help"),
+            fetch_redirect_response=False,
+        )
+        self.assertContains(participant.get(url), "Proposed")
+        stale = participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision + 1,
+            "decision": "approved",
+        })
+        self.assertEqual(stale.status_code, 409)
+        response = participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "decision": "rejected",
+        })
+        self.assertEqual(response.status_code, 302)
+        source.refresh_from_db()
+        draft.refresh_from_db()
+        self.assertEqual(source.patient_review_state, SignupWorkflow.REVIEW_REJECTED)
+        self.assertEqual(draft.payload, {})
+        self.assertEqual(source.carer_access_state, SignupWorkflow.ACCESS_NOT_REQUESTED)
+        self.assertContains(participant.get(url), "have not been copied")
+        response = participant.post(url, {
+            "revision": draft.revision, "given_name": "Independent",
+            "surname": "Participant", "email": "patient@example.com", "phone": "",
+        })
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        draft.refresh_from_db()
+        self.assertEqual(draft.payload["contact"]["given_name"], "Independent")
+        self.assertNotIn("details", draft.payload)
+        self.assertEqual(draft.contact_surname, "participant")
+        for step, values in (
+            ("details", {
+                "dob_day": "3", "dob_month": "2", "dob_year": "1999",
+                "sex": "2", "postcode": "4000", "indigenous": "no",
+            }),
+            ("diagnosis", {"diagnosis_year": "2021"}),
+            ("clinic", {"other_option": "none"}),
+            ("consent", {"mode": "all"}),
+        ):
+            draft.refresh_from_db()
+            response = participant.post(url, {
+                **values, "step": step, "action": "continue",
+                "revision": draft.revision,
+            })
+            self.assertEqual(response.status_code, 302, response.content[:2000])
+        draft.refresh_from_db()
+        response = self._complete_participant(draft, participant)
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        source.refresh_from_db()
+        patient = Patient.objects.get(user=source.patient_user)
+        self.assertEqual(patient.given_names, "Independent")
+        self.assertEqual(patient.family_name.casefold(), "participant")
+        report = ClinicalData.objects.get(collection="cdes", django_id=patient.pk)
+        copied = {
+            entry["code"]: entry["value"]
+            for entry in report.data["forms"][0]["sections"][0]["cdes"]
+        }
+        self.assertEqual(copied["mndSignupGivenName"], "Independent")
+        self.assertIsNone(patient.carer_id)
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_approval_consent_and_carer_access_are_separate(self):
+        from rdrf.security.security_checks import can_sign_consent
+
+        source, draft, participant = self._create_proposal()
+        url = reverse("signup_continue", args=[draft.pk])
+        response = participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "decision": "approved",
+        })
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        source.refresh_from_db()
+        draft.refresh_from_db()
+        self.assertEqual(source.carer_access_state, SignupWorkflow.ACCESS_NOT_REQUESTED)
+        self.assertIsNone(source.patient_user_id)
+        response = participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "access": "yes",
+        })
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        source.refresh_from_db()
+        draft.refresh_from_db()
+        self.assertEqual(source.carer_access_state, SignupWorkflow.ACCESS_PENDING)
+        self.assertIsNone(source.patient_user_id)
+        response = participant.post(url, {
+            "step": "consent", "action": "continue",
+            "revision": draft.revision, "mode": "all",
+        })
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        draft.refresh_from_db()
+        self.assertEqual(response["Location"], reverse("signup_account_setup", args=[draft.pk]))
+        self.assertIsNone(source.patient_user_id)
+        self.assertEqual(len(mail.outbox), 2)
+        with patch("rdrf.services.signup.send_mail", return_value=0):
+            response = self._complete_participant(draft, participant)
+        self.assertRedirects(
+            response, reverse("mnd_carer_access_resend", args=[draft.pk]),
+            fetch_redirect_response=False,
+        )
+        response = participant.get(response["Location"])
+        self.assertContains(response, "invitation could not be sent", status_code=503)
+        source.refresh_from_db()
+        patient = Patient.objects.get(user=source.patient_user)
+        self.assertIsNone(patient.carer_id)
+        response = participant.post(
+            reverse("mnd_carer_access_resend", args=[draft.pk])
+        )
+        self.assertEqual(response.status_code, 200, response.content[:2000])
+        self.assertEqual(mail.outbox[-1].to, ["carer@example.com"])
+        access_draft = SignupReviewDraft.objects.get(source=draft).draft
+        token = self._email_token()
+        response = self.client.post(
+            reverse("signup_resume_link", args=[access_draft.pk]), {"token": token}
+        )
+        self.assertEqual(response.status_code, 302)
+        response = self.client.post(
+            reverse("signup_account_setup", args=[access_draft.pk]),
+            {"new_password1": "Purple!Door52", "new_password2": "Purple!Door52"},
+        )
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        self.assertTrue(self.client.login(
+            username="carer@example.com", password="Purple!Door52"
+        ))
+        access_draft.refresh_from_db()
+        access_url = reverse("signup_continue", args=[access_draft.pk])
+        self.assertEqual(participant.post(access_url, {
+            "revision": access_draft.revision,
+        }).status_code, 403)
+        self.assertEqual(self.client.post(access_url, {
+            "revision": access_draft.revision + 1,
+        }).status_code, 409)
+        patient.refresh_from_db()
+        self.assertIsNone(patient.carer_id)
+        response = self.client.post(access_url, {"revision": access_draft.revision})
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        patient.refresh_from_db()
+        source.refresh_from_db()
+        self.assertEqual(patient.carer.email, "carer@example.com")
+        self.assertTrue(can_sign_consent(patient.carer, patient))
+        self.assertEqual(source.carer_access_state, SignupWorkflow.ACCESS_APPROVED)
+
+    @override_settings(MND_CARER_SIGNUP_ENABLED=False)
+    def test_carer_start_is_disabled_without_feature_gate(self):
+        response = self.client.get(reverse("mnd_carer_signup_start", args=["mnd"]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_existing_carer_verifies_each_access_invitation(self):
+        source, draft, participant = self._create_proposal(existing_carer=True)
+        url = reverse("signup_continue", args=[draft.pk])
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "decision": "approved",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "access": "yes",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "step": "consent", "action": "continue",
+            "revision": draft.revision, "mode": "all",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        response = self._complete_participant(draft, participant)
+        self.assertEqual(response.status_code, 200, response.content[:2000])
+        source.refresh_from_db()
+        patient = Patient.objects.get(user=source.patient_user)
+        self.assertIsNone(patient.carer_id)
+        access_draft = SignupReviewDraft.objects.get(source=draft).draft
+        token = self._email_token()
+        anonymous = Client().post(
+            reverse("signup_resume_link", args=[access_draft.pk]), {"token": token}
+        )
+        self.assertContains(anonymous, "This link could not be used")
+        self.assertNotContains(anonymous, "associated with an existing account")
+        self.assertEqual(self.client.post(
+            reverse("signup_continue", args=[access_draft.pk]),
+            {"revision": access_draft.revision},
+        ).status_code, 403)
+        response = self.client.post(
+            reverse("signup_resume_link", args=[access_draft.pk]), {"token": token}
+        )
+        self.assertEqual(response.status_code, 302)
+        access_draft.refresh_from_db()
+        response = self.client.post(
+            reverse("signup_continue", args=[access_draft.pk]),
+            {"revision": access_draft.revision},
+        )
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        patient.refresh_from_db()
+        self.assertEqual(patient.carer.email, "carer@example.com")
+        self.assertEqual(get_user_model().objects.filter(
+            email__iexact="carer@example.com"
+        ).count(), 1)
+
+    def test_same_participant_and_carer_email_is_rejected(self):
+        from mnd.forms.signup import CarerPatientDetailsForm
+
+        form = CarerPatientDetailsForm({
+            "given_name": "Synthetic", "surname": "Patient",
+            "email": "CARER@EXAMPLE.COM",
+            "dob_day": "2", "dob_month": "1", "dob_year": "2000",
+            "sex": "2", "postcode": "4000", "indigenous": "prefer_not",
+        }, carer_email="carer@example.com")
+        self.assertFalse(form.is_valid())
+        self.assertIn("email", form.errors)
+
+    def test_approval_without_access_never_invites_or_links_carer(self):
+        source, draft, participant = self._create_proposal()
+        url = reverse("signup_continue", args=[draft.pk])
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "decision": "approved",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "access": "no",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "step": "consent", "action": "continue",
+            "revision": draft.revision, "mode": "all",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(self._complete_participant(draft, participant).status_code, 302)
+        source.refresh_from_db()
+        patient = Patient.objects.get(user=source.patient_user)
+        self.assertEqual(source.carer_access_state, SignupWorkflow.ACCESS_NOT_REQUESTED)
+        self.assertIsNone(patient.carer_id)
+        self.assertFalse(SignupReviewDraft.objects.filter(source=draft).exists())
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_password_setup_requires_verified_session_and_current_revision(self):
+        source, draft, participant = self._create_proposal()
+        url = reverse("signup_continue", args=[draft.pk])
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "decision": "approved",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "access": "no",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "step": "consent", "action": "continue",
+            "revision": draft.revision, "mode": "all",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        setup = reverse("signup_account_setup", args=[draft.pk])
+        values = {
+            "new_password1": "Purple!Door52", "new_password2": "Purple!Door52",
+            "revision": draft.revision - 1,
+        }
+        self.assertEqual(participant.post(setup, values).status_code, 409)
+        values["revision"] = draft.revision
+        self.assertEqual(Client().post(setup, values).status_code, 403)
+        source.refresh_from_db()
+        self.assertIsNone(source.patient_user_id)
+        self.assertFalse(get_user_model().objects.filter(email="patient@example.com").exists())
+
+    def test_account_created_after_invitation_is_not_merged(self):
+        source, draft, participant = self._create_proposal()
+        url = reverse("signup_continue", args=[draft.pk])
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "decision": "approved",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "access": "no",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "step": "consent", "action": "continue",
+            "revision": draft.revision, "mode": "all",
+        }).status_code, 302)
+        existing = get_user_model().objects.create_user(
+            username="patient@example.com", email="patient@example.com",
+            password="Purple!Door52", is_active=True,
+        )
+        self.assertEqual(self._complete_participant(draft, participant).status_code, 409)
+        source.refresh_from_db()
+        self.assertIsNone(source.patient_user_id)
+        self.assertFalse(Patient.objects.filter(user=existing).exists())
+        self.assertEqual(get_user_model().objects.filter(email="patient@example.com").count(), 1)
+
+    def test_existing_participant_account_is_not_linked(self):
+        source, draft, token = self._create_proposal(stop_after_invitation=True)
+        existing = get_user_model().objects.create_user(
+            username="patient@example.com", email="patient@example.com",
+            password="Purple!Door52", is_active=True,
+        )
+        participant = Client()
+        link = reverse("signup_resume_link", args=[draft.pk])
+        self.assertContains(participant.get(link), "contact support")
+        self.assertEqual(participant.post(link, {"token": token}).status_code, 200)
+        participant.force_login(existing)
+        self.assertEqual(participant.post(link, {"token": token}).status_code, 409)
+        draft.refresh_from_db()
+        source.refresh_from_db()
+        self.assertIsNone(draft.initiating_user_id)
+        self.assertIsNone(source.patient_user_id)
+        self.assertEqual(
+            get_user_model().objects.filter(email__iexact="patient@example.com").count(),
+            1,
+        )
+
+    def test_submitted_patient_answers_can_be_edited_and_resubmitted(self):
+        source, draft, participant = self._create_proposal()
+        url = reverse("signup_continue", args=[draft.pk])
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "decision": "approved",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "revision": draft.revision, "source_revision": source.revision,
+            "access": "no",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        self.assertEqual(participant.post(url, {
+            "step": "consent", "action": "continue",
+            "revision": draft.revision, "mode": "all",
+        }).status_code, 302)
+        draft.refresh_from_db()
+        revision = draft.revision
+        self.assertEqual(participant.get(url + "?step=diagnosis").status_code, 200)
+        response = participant.post(url, {
+            "step": "diagnosis", "action": "continue",
+            "revision": revision, "diagnosis_year": "2022",
+        })
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        draft.refresh_from_db()
+        source.refresh_from_db()
+        self.assertEqual(draft.signup_state, SignupWorkflow.SIGNUP_DRAFT)
+        self.assertEqual(draft.email_state, SignupWorkflow.EMAIL_VERIFIED)
+        self.assertEqual(draft.payload["diagnosis"]["diagnosis_year"], 2022)
+        self.assertEqual(source.accepted_revision, source.revision)
+        self.assertEqual(participant.post(url, {
+            "step": "diagnosis", "action": "continue",
+            "revision": revision, "diagnosis_year": "2023",
+        }).status_code, 409)
+
+    def test_carer_can_change_contact_before_verification(self):
+        with patch(
+            "mnd.views.carer_signup.validate_recaptcha",
+            return_value={"success": True},
+        ):
+            self.client.post(reverse("mnd_carer_signup_start", args=["mnd"]), {
+                "given_name": "Synthetic", "surname": "Carer",
+                "email": "carer@example.com", "phone": "",
+                "g-recaptcha-response": "synthetic",
+            })
+        source = SignupWorkflow.objects.get(payload_schema="mnd.carer.v1")
+        old_token = issue_resume_token(source)
+        response = self.client.post(reverse("signup_continue", args=[source.pk]), {
+            "step": "contact", "action": "continue", "revision": source.revision,
+            "given_name": "Synthetic", "surname": "Carer",
+            "email": "new-carer@example.com", "phone": "",
+        })
+        self.assertEqual(response.status_code, 302, response.content[:2000])
+        source.refresh_from_db()
+        self.assertEqual(source.contact_email, "new-carer@example.com")
+        self.assertEqual(source.email_state, SignupWorkflow.EMAIL_UNVERIFIED)
+        response = Client().post(
+            reverse("signup_resume_link", args=[source.pk]), {"token": old_token}
+        )
+        self.assertContains(response, "could not be used")
