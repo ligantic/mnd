@@ -11,7 +11,7 @@
       {% if field.help_text %}<p class="form-text" id="{{ field.auto_id }}_helptext">{{ field.help_text }}</p>{% endif %}
       {% if field.name == "other_option" %}
         <div data-exclusive-checkboxes>
-          {% for option in field %}{% if is_carer or option.data.value != "none" %}<label class="mnd-check-option">{{ option.tag }}<span>{{ option.choice_label }}</span></label>{% endif %}{% endfor %}
+          {% for option in field %}{% if option.data.value != "none" %}<label class="mnd-check-option"{% if option.data.value == form.external_neurologist_value %} data-external-specialist-option{% endif %}>{{ option.tag }}<span>{{ option.choice_label }}</span></label>{% endif %}{% endfor %}
         </div>
       {% else %}
         <div class="mnd-choice-list{% if field.name == 'clinics' %} mnd-clinic-options{% endif %}">
@@ -24,8 +24,9 @@
     {% if field.name == "diagnosis_other" %}<div data-signup-other-for="diagnosis_type">
     {% elif field.name == "onset_other" %}<div data-signup-other-for="onset_site">
     {% elif field.name == "postcode" %}<div class="mnd-postcode-field">{% endif %}
+    {% if field.name == "physician" %}<div data-external-specialist-field{% if not form.external_neurologist_selected %} hidden{% endif %}>{% endif %}
     {% include "signup/patient_field.html" %}
-    {% if field.name == "diagnosis_other" or field.name == "onset_other" or field.name == "postcode" %}</div>{% endif %}
+    {% if field.name == "diagnosis_other" or field.name == "onset_other" or field.name == "postcode" or field.name == "physician" %}</div>{% endif %}
   {% endif %}
   {% if is_carer and step == "details" and field.name == "surname" %}</div>{% endif %}
   {% if field.name == "indigenous" %}</div>{% endif %}

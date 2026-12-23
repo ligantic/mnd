@@ -2284,16 +2284,30 @@ class PatientDraftValidationTests(SimpleTestCase):
                 elif step == "clinic":
                     self.assertIn("MND Clinic (optional)", html)
                     self.assertIn("Other options (optional)", html)
-                    self.assertIn("Current Physician (optional)", html)
+                    self.assertIn("Current Specialist</label>", html)
+                    self.assertIn(
+                        'data-external-specialist-field hidden', html
+                    )
                     self.assertIn('type="checkbox" name="other_option"', html)
                     self.assertNotIn(">Not answered</span>", html)
                     self.assertNotIn(">Neither</span>", html)
-                    self.assertIn("js/signup-clinic.js", html)
+                    self.assertIn("js/signup-clinic.js?v=2", html)
                     self.assertIn("mnd-clinic-options", html)
                 else:
                     self.assertIn(">Given name</label>", html)
                     self.assertIn(">Phone number (optional)</label>", html)
                     self.assertIn('class="mnd-contact-fields"', html)
+        form = ClinicForm({}, registry=self.signup.registry)
+        patient_fields = render_to_string(
+            "signup/draft_fields.html",
+            {"step": "clinic", "form": form},
+        )
+        carer_fields = render_to_string(
+            "signup/draft_fields.html",
+            {"step": "clinic", "form": form, "is_carer": True},
+        )
+        self.assertEqual(patient_fields, carer_fields)
+        self.assertNotIn(">Neither</span>", patient_fields)
         html = render_to_string(
             "signup/patient_continue.html",
             {
@@ -2781,6 +2795,47 @@ class PatientDraftValidationTests(SimpleTestCase):
                 ("12", "I do not see a Neurologist"),
             ],
         )
+        self.assertEqual(form.external_neurologist_value, "13")
+
+        selected = ClinicForm({"other_option": "13"}, registry=object())
+        self.assertTrue(selected.external_neurologist_selected)
+        self.assertTrue(selected.fields["physician"].required)
+        self.assertFalse(selected.is_valid())
+        self.assertIn("physician", selected.errors)
+
+        selected_with_specialist = ClinicForm(
+            {"other_option": "13", "physician": "Dr Example"},
+            registry=object(),
+        )
+        self.assertTrue(selected_with_specialist.is_valid())
+
+        another_option = ClinicForm(
+            {"other_option": "12"}, registry=object()
+        )
+        self.assertFalse(another_option.fields["physician"].required)
+        self.assertTrue(another_option.is_valid(), another_option.errors)
+
+        partial_selection = ClinicForm(
+            {"other_option": "13"}, registry=object(), partial=True
+        )
+        self.assertFalse(partial_selection.fields["physician"].required)
+        self.assertFalse(partial_selection.fields["physician"].signup_optional)
+        self.assertTrue(partial_selection.is_valid(), partial_selection.errors)
+
+        html = render_to_string(
+            "signup/draft_fields.html",
+            {"step": "clinic", "form": selected},
+        )
+        carer_html = render_to_string(
+            "signup/draft_fields.html",
+            {"step": "clinic", "form": selected, "is_carer": True},
+        )
+        self.assertEqual(html, carer_html)
+        self.assertIn("Current Specialist</label>", html)
+        self.assertIn("data-external-specialist-option", html)
+        self.assertIn("data-external-specialist-field", html)
+        self.assertNotIn("data-external-specialist-field hidden", html)
+        self.assertRegex(html, r'name="physician"[^>]* required')
 
     @patch("mnd.forms.signup.WorkingGroup.objects")
     @patch("mnd.views.signup.update_signup_payload")

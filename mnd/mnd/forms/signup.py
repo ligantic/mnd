@@ -269,13 +269,14 @@ class ClinicForm(DraftForm):
         ),
     )
     physician = forms.CharField(
-        label=_("Current Physician"),
+        label=_("Current Specialist"),
         max_length=250,
         required=False,
         widget=forms.TextInput(attrs={"autocomplete": "off"}),
     )
 
     def __init__(self, *args, registry, **kwargs):
+        partial = kwargs.get("partial", False)
         super().__init__(*args, **kwargs)
         groups = WorkingGroup.objects.filter(registry=registry)
         self.fields["clinics"].choices = [
@@ -289,6 +290,27 @@ class ClinicForm(DraftForm):
         other_choices.sort(
             key=lambda choice: choice[1].casefold()
             != "i see an external neurologist"
+        )
+        self.external_neurologist_value = next(
+            (
+                value
+                for value, label in other_choices
+                if label.casefold() == "i see an external neurologist"
+            ),
+            None,
+        )
+        selected_other_option = (
+            self.data.get("other_option")
+            if self.is_bound
+            else self.initial.get("other_option")
+        )
+        self.external_neurologist_selected = (
+            self.external_neurologist_value is not None
+            and str(selected_other_option) == self.external_neurologist_value
+        )
+        self.fields["physician"].signup_optional = False
+        self.fields["physician"].required = (
+            self.external_neurologist_selected and not partial
         )
         self.fields["other_option"].choices = [
             ("none", _("Neither")),
