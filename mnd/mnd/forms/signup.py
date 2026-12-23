@@ -249,6 +249,10 @@ class MNDDetailsForm(DraftForm):
         return cleaned
 
 
+NO_CLINIC_VALUE = "not_attending"
+NO_CLINIC_LABEL = _("I do not attend one of these clinics")
+
+
 class ExclusiveCheckboxSelect(forms.RadioSelect):
     input_type = "checkbox"
 
@@ -256,9 +260,11 @@ class ExclusiveCheckboxSelect(forms.RadioSelect):
 class ClinicForm(DraftForm):
     clinics = forms.MultipleChoiceField(
         label=_("MND Clinic"),
-        required=False,
+        required=True,
         widget=forms.CheckboxSelectMultiple,
-        help_text=_("Select one or more clinics."),
+        help_text=_(
+            "Select one or more clinics, or indicate that you do not attend one of these clinics."
+        ),
     )
     other_option = forms.ChoiceField(
         label=_("Other options"),
@@ -278,10 +284,19 @@ class ClinicForm(DraftForm):
     def __init__(self, *args, registry, **kwargs):
         partial = kwargs.get("partial", False)
         super().__init__(*args, **kwargs)
+        self.no_clinic_value = NO_CLINIC_VALUE
         groups = WorkingGroup.objects.filter(registry=registry)
         self.fields["clinics"].choices = [
             (str(group.pk), group.display_name)
             for group in groups.filter(type__name="MND Clinic").order_by("name")
+        ]
+        if not self.fields["clinics"].choices:
+            raise ValidationError(
+                _("Clinic options are unavailable. Please contact support.")
+            )
+        self.fields["clinics"].choices = [
+            *self.fields["clinics"].choices,
+            (NO_CLINIC_VALUE, NO_CLINIC_LABEL),
         ]
         other_choices = [
             (str(group.pk), group.display_name)
@@ -316,13 +331,20 @@ class ClinicForm(DraftForm):
             ("none", _("Neither")),
             *other_choices,
         ]
-        if (
-            not self.fields["clinics"].choices
-            or len(self.fields["other_option"].choices) == 1
-        ):
+        if len(self.fields["other_option"].choices) == 1:
             raise ValidationError(
                 _("Clinic options are unavailable. Please contact support.")
             )
+
+    def clean_clinics(self):
+        clinics = self.cleaned_data["clinics"]
+        if NO_CLINIC_VALUE in clinics and len(clinics) > 1:
+            raise ValidationError(
+                _(
+                    "Select clinics or indicate that you do not attend one, not both."
+                )
+            )
+        return clinics
 
 
 class ConsentSelectionForm(forms.Form):

@@ -4,7 +4,7 @@
 {% block extrahead %}
   {{ block.super }}
   {% if step == "diagnosis" %}<script src="{% static 'js/signup-patient-details.js' %}" defer></script>{% endif %}
-  {% if step == "clinic" %}<script src="{% static 'js/signup-clinic.js' %}" defer></script>{% endif %}
+  {% if step == "clinic" %}<script src="{% static 'js/signup-clinic.js' %}?v=3" defer></script>{% endif %}
   {% if step == "consent" %}<script src="{% static 'js/signup-consent.js' %}" defer></script>{% endif %}
 {% endblock %}
 
@@ -129,6 +129,14 @@
     <section class="mnd-surface">
       <h2 class="h4">{% translate "Participation and consent" %}</h2>
       {% if form.non_field_errors %}<div class="alert alert-danger" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+      <p>{% translate "Please select 'Consent to all' to agree to all statements outlined in the Participant Information Sheet. Alternatively, select each individual box you agree with below." %}</p>
+      {% for group in consent_field_groups %}
+        {% if group.section.information_link %}
+          {% with document_path="docs/"|add:group.section.information_link %}
+            <p><a href="{% static document_path %}" target="_blank" rel="noopener noreferrer">{% translate "View or download the Participant Information Sheet (opens in a new tab)" %}</a></p>
+          {% endwith %}
+        {% endif %}
+      {% endfor %}
       <fieldset class="mb-4">
         <legend class="visually-hidden">{{ form.mode.label }}</legend>
         {% for option in form.mode %}
@@ -137,22 +145,12 @@
         {% if form.mode.errors %}<div class="invalid-feedback d-block" role="alert">{{ form.mode.errors }}</div>{% endif %}
       </fieldset>
       {% for group in consent_field_groups %}
-        <section class="mb-4">
-          <h3 class="h5">{{ group.section.section_label }}</h3>
-          {% if group.section.information_link %}
-            {% with document_path="docs/"|add:group.section.information_link %}
-              <p><a href="{% static document_path %}" target="_blank" rel="noopener noreferrer">{% translate "Download or print a copy of this information to keep" %}</a></p>
-            {% endwith %}
-          {% endif %}
-          {% if group.section.information_text %}<div class="mb-3">{{ group.section.information_text|safe }}</div>{% endif %}
-          {% if group.section.information_media %}<div class="mb-3">{{ group.section.information_media|safe }}</div>{% endif %}
-          {% for question, field in group.fields %}
-            <label class="mnd-check-option">
-              {{ field }}<span>{{ question.question_label }}</span>
-            </label>
-            {% if field.errors %}<div class="invalid-feedback d-block" role="alert">{{ field.errors }}</div>{% endif %}
-          {% endfor %}
-        </section>
+        {% for question, field in group.fields %}
+          <label class="mnd-check-option">
+            {{ field }}<span>{{ question.question_label }}</span>
+          </label>
+          {% if field.errors %}<div class="invalid-feedback d-block" role="alert">{{ field.errors }}</div>{% endif %}
+        {% endfor %}
       {% endfor %}
     </section>
     <div class="d-flex flex-wrap justify-content-between gap-2 mt-3">

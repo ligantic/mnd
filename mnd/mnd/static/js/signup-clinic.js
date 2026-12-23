@@ -1,3 +1,26 @@
+document.querySelectorAll(".mnd-clinic-options").forEach((group) => {
+  const options = group.querySelectorAll('input[name="clinics"]');
+  const noClinic = group.querySelector("[data-no-clinic-option] input");
+
+  if (!noClinic) {
+    console.error("The no-clinic option is unavailable");
+    return;
+  }
+
+  options.forEach((option) => {
+    option.addEventListener("change", () => {
+      if (!option.checked) return;
+      if (option === noClinic) {
+        options.forEach((clinic) => {
+          if (clinic !== noClinic) clinic.checked = false;
+        });
+      } else {
+        noClinic.checked = false;
+      }
+    });
+  });
+});
+
 document.querySelectorAll("[data-exclusive-checkboxes]").forEach((group) => {
   const form = group.closest("form");
   const options = group.querySelectorAll('input[name="other_option"]');

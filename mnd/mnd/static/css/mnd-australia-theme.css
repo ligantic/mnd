@@ -146,6 +146,10 @@
   min-width: 0;
 }
 
+.mnd-theme .mnd-date-fields .form-label {
+  font-size: 0.875rem;
+}
+
 .mnd-theme .mnd-postcode-field + .mnd-demographic-fields {
   padding-top: var(--mnd-space-2);
 }

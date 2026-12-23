@@ -15,6 +15,7 @@
       {% csrf_token %}
       <input type="hidden" name="revision" value="{{ signup.revision }}">
       {% include "signup/form_fields.html" %}
+      {% include "signup/show_password.html" %}
       <button type="submit" class="btn btn-primary mnd-target">{% translate "Create account" %}</button>
     </form>
   {% endif %}

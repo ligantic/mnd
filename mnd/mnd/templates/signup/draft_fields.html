@@ -15,7 +15,7 @@
         </div>
       {% else %}
         <div class="mnd-choice-list{% if field.name == 'clinics' %} mnd-clinic-options{% endif %}">
-          {% for option in field %}<label class="mnd-choice"{% if field.name == "diagnosis_type" or field.name == "onset_site" %}{% if option.data.value in field.field.signup_other_values %} data-signup-other{% endif %}{% endif %}>{{ option.tag }}<span>{{ option.choice_label }}</span></label>{% endfor %}
+          {% for option in field %}<label class="mnd-choice"{% if field.name == "clinics" and option.data.value == form.no_clinic_value %} data-no-clinic-option{% endif %}{% if field.name == "diagnosis_type" or field.name == "onset_site" %}{% if option.data.value in field.field.signup_other_values %} data-signup-other{% endif %}{% endif %}>{{ option.tag }}<span>{{ option.choice_label }}</span></label>{% endfor %}
         </div>
       {% endif %}
       {% if field.errors %}<div class="invalid-feedback d-block" role="alert">{{ field.errors }}</div>{% endif %}

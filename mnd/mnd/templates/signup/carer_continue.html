@@ -3,7 +3,7 @@
 {% block extrahead %}
   {{ block.super }}
   {% if step == "diagnosis" %}<script src="{% static 'js/signup-patient-details.js' %}" defer></script>{% endif %}
-  {% if step == "clinic" %}<script src="{% static 'js/signup-clinic.js' %}" defer></script>{% endif %}
+  {% if step == "clinic" %}<script src="{% static 'js/signup-clinic.js' %}?v=3" defer></script>{% endif %}
 {% endblock %}
 {% block signup_content %}
 {% if step != "submitted" and not fatal_errors %}
@@ -73,7 +73,7 @@
     {% if step == "clinic" %}<input type="hidden" name="other_option_touched" value="{{ request.POST.other_option_touched|default:'0' }}">{% endif %}
     <section class="mnd-surface">
       {% if step == "contact" %}<h2 class="h4">{% translate "Carer contact information" %}</h2>
-      {% elif step == "details" %}<h2 class="h4">{% translate "Participant details" %}</h2><p class="text-muted">{% translate "Enter details about the participant you care for." %}</p>
+      {% elif step == "details" %}<h2 class="h4">{% translate "Participant details" %}</h2><p class="text-black fw-bold">{% translate "Enter details about the participant you care for." %}</p>
       {% elif step == "diagnosis" %}<h2 class="h4">{% translate "MND details" %}</h2><p class="text-muted">{% translate "These are participant-reported details. Diagnosis year is required; if you're unsure about other details, leave them blank." %}</p>
       {% else %}<h2 class="h4">{% translate "Clinic" %}</h2>{% endif %}
       <p>{% translate "All fields are required unless marked optional." %}</p>

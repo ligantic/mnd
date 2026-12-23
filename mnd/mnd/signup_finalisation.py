@@ -22,6 +22,8 @@ from registry.patients.models import AddressType, Patient, PatientAddress
 from registry.patients.patient_stage_flows import get_registry_stage_flow
 
 from mnd.forms.signup import (
+    NO_CLINIC_LABEL,
+    NO_CLINIC_VALUE,
     SIGNUP_SEX_ANOTHER_TERM,
     SIGNUP_SEX_LEGACY_INDETERMINATE,
     MNDDetailsForm,
@@ -93,7 +95,11 @@ def create_patient_records(signup, account):
     )
     patient.rdrf_registry.add(registry)
     patient.working_groups.add(unallocated)
-    group_ids = list(clinic.get("clinics", []))
+    group_ids = [
+        group_id
+        for group_id in clinic.get("clinics", [])
+        if group_id != NO_CLINIC_VALUE
+    ]
     other_option = clinic.get("other_option")
     if other_option and other_option != "none":
         group_ids.append(other_option)
@@ -175,7 +181,9 @@ def _report_data(signup):
     diagnosis_form = MNDDetailsForm()
     clinic_ids = clinic.get("clinics") or []
     other_id = clinic.get("other_option", "")
-    group_ids = [*clinic_ids]
+    group_ids = [
+        group_id for group_id in clinic_ids if group_id != NO_CLINIC_VALUE
+    ]
     if other_id and other_id != "none":
         group_ids.append(other_id)
     groups = {
@@ -221,7 +229,12 @@ def _report_data(signup):
             diagnosis_form.fields["onset_site"].choices,
         ),
         "mndSignupOnsetOther": diagnosis.get("onset_other", ""),
-        "mndSignupClinics": "; ".join(groups[group_id] for group_id in clinic_ids),
+        "mndSignupClinics": "; ".join(
+            str(NO_CLINIC_LABEL)
+            if group_id == NO_CLINIC_VALUE
+            else groups[group_id]
+            for group_id in clinic_ids
+        ),
         "mndSignupOtherOption": other_label,
         "mndSignupPhysician": clinic.get("physician", ""),
         "mndSignupRevision": signup.accepted_revision,

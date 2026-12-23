@@ -71,6 +71,8 @@ from mnd.forms.signup import (
     ClinicForm,
     ConsentSelectionForm,
     MNDDetailsForm,
+    NO_CLINIC_LABEL,
+    NO_CLINIC_VALUE,
     PatientDetailsForm,
 )
 from mnd.signup_finalisation import (
@@ -160,7 +162,7 @@ class SignupDraftLayoutTests(SimpleTestCase):
         for step, script in (
             ("details", None),
             ("diagnosis", "js/signup-patient-details.js"),
-            ("clinic", "js/signup-clinic.js"),
+            ("clinic", "js/signup-clinic.js?v=3"),
         ):
             with self.subTest(step=step):
                 html = render_to_string(
@@ -1683,7 +1685,13 @@ class PatientAccountCreationTests(TestCase):
             self.client.post(self.setup_url, self.setup_data()).status_code, 403
         )
         self.verify_email()
-        self.assertContains(self.client.get(self.setup_url), "Set up your account")
+        response = self.client.get(self.setup_url)
+        self.assertContains(response, "Set up your account")
+        self.assertContains(response, 'for="id_toggle-password"')
+        self.assertContains(
+            response, 'aria-controls="id_new_password1 id_new_password2"'
+        )
+        self.assertContains(response, 'type="password"', count=2)
         self.assertEqual(
             Client().post(self.setup_url, self.setup_data()).status_code, 403
         )
@@ -1967,8 +1975,8 @@ class PatientAccountCreationTests(TestCase):
         self.assertEqual(ClinicalData.objects.filter(collection="history").count(), 1)
         self.assertEqual(Patient.objects.filter(user=account).count(), 1)
 
-    def test_missing_optional_clinic_answers_are_reported_as_empty(self):
-        del self.signup.payload["clinic"]
+    def test_no_clinic_finalises_unallocated_and_is_reported(self):
+        self.signup.payload["clinic"]["clinics"] = [NO_CLINIC_VALUE]
         self.signup.save(update_fields=["payload"])
         self.verify_email()
         self.assertRedirects(
@@ -1976,13 +1984,99 @@ class PatientAccountCreationTests(TestCase):
             reverse("login_router"),
             fetch_redirect_response=False,
         )
+        self.signup.refresh_from_db()
+        patient = Patient.objects.get(user=self.signup.initiating_user)
+        self.assertFalse(patient.working_groups.filter(pk=self.clinic.pk).exists())
+        self.assertTrue(
+            patient.working_groups.filter(
+                pk=WorkingGroup.objects.get_unallocated(self.registry).pk
+            ).exists()
+        )
         report = ClinicalData.objects.get(collection="cdes")
-        for code in (
-            "mndSignupClinics",
-            "mndSignupOtherOption",
-            "mndSignupPhysician",
+        self.assertEqual(
+            report.cde_val(REPORT_FORM, REPORT_SECTION, "mndSignupClinics"),
+            str(NO_CLINIC_LABEL),
+        )
+        self.assertEqual(
+            signup_admin._answer_choices(self.registry)[("clinic", "clinics")][
+                NO_CLINIC_VALUE
+            ],
+            str(NO_CLINIC_LABEL),
+        )
+
+    def test_both_pathways_require_a_clinic_or_no_clinic_selection(self):
+        for role, schema in (
+            ("patient", PATIENT_SCHEMA),
+            ("carer", carer_signup.CARER_SCHEMA),
         ):
-            self.assertEqual(report.cde_val(REPORT_FORM, REPORT_SECTION, code), "")
+            with self.subTest(role=role):
+                payload = dict(self.signup.payload) if role == "patient" else {
+                    "contact": dict(self.signup.payload["contact"]),
+                }
+                payload.pop("clinic", None)
+                signup = create_signup(
+                    self.registry,
+                    role,
+                    f"{role}-clinic@example.com",
+                    "Example",
+                    schema,
+                    original_session_key=self.client.session.session_key,
+                    payload=payload,
+                )
+                url = reverse("signup_continue", args=[signup.pk])
+                if role == "patient":
+                    response = self.client.get(url + "?step=review")
+                    self.assertRedirects(
+                        response, url + "?step=clinic", fetch_redirect_response=False
+                    )
+                    response = self.client.post(
+                        url,
+                        {
+                            "step": "review",
+                            "action": "submit",
+                            "revision": signup.revision,
+                        },
+                    )
+                    self.assertRedirects(
+                        response, url + "?step=clinic", fetch_redirect_response=False
+                    )
+                data = {"step": "clinic", "revision": signup.revision}
+                response = self.client.post(url, {**data, "action": "continue"})
+                self.assertContains(response, "This field is required.")
+                signup.refresh_from_db()
+                self.assertNotIn("clinic", signup.payload)
+                response = self.client.post(
+                    url,
+                    {
+                        **data,
+                        "action": "continue",
+                        "clinics": [str(self.clinic.pk), NO_CLINIC_VALUE],
+                    },
+                )
+                self.assertContains(response, "not both")
+                signup.refresh_from_db()
+                self.assertNotIn("clinic", signup.payload)
+                response = self.client.post(
+                    url,
+                    {**data, "action": "save"},
+                )
+                self.assertEqual(response.status_code, 302)
+                signup.refresh_from_db()
+                self.assertEqual(signup.payload["clinic"]["clinics"], [])
+                response = self.client.post(
+                    url,
+                    {
+                        "step": "clinic",
+                        "revision": signup.revision,
+                        "action": "continue",
+                        "clinics": [NO_CLINIC_VALUE],
+                    },
+                )
+                self.assertEqual(response.status_code, 302)
+                signup.refresh_from_db()
+                self.assertEqual(
+                    signup.payload["clinic"]["clinics"], [NO_CLINIC_VALUE]
+                )
 
     def test_multiple_clinics_and_other_answers_are_reported(self):
         second_clinic = WorkingGroup.objects.create(
@@ -2282,7 +2376,7 @@ class PatientDraftValidationTests(SimpleTestCase):
                     self.assertIn('data-signup-other-for="onset_site"', html)
                     self.assertIn("js/signup-patient-details.js", html)
                 elif step == "clinic":
-                    self.assertIn("MND Clinic (optional)", html)
+                    self.assertIn(">MND Clinic</legend>", html)
                     self.assertIn("Other options (optional)", html)
                     self.assertIn("Current Specialist</label>", html)
                     self.assertIn(
@@ -2291,7 +2385,7 @@ class PatientDraftValidationTests(SimpleTestCase):
                     self.assertIn('type="checkbox" name="other_option"', html)
                     self.assertNotIn(">Not answered</span>", html)
                     self.assertNotIn(">Neither</span>", html)
-                    self.assertIn("js/signup-clinic.js?v=2", html)
+                    self.assertIn("js/signup-clinic.js?v=3", html)
                     self.assertIn("mnd-clinic-options", html)
                 else:
                     self.assertIn(">Given name</label>", html)
@@ -2308,6 +2402,8 @@ class PatientDraftValidationTests(SimpleTestCase):
         )
         self.assertEqual(patient_fields, carer_fields)
         self.assertNotIn(">Neither</span>", patient_fields)
+        self.assertIn("data-no-clinic-option", patient_fields)
+        self.assertIn(str(NO_CLINIC_LABEL), patient_fields)
         html = render_to_string(
             "signup/patient_continue.html",
             {
@@ -2594,13 +2690,51 @@ class PatientDraftValidationTests(SimpleTestCase):
         groups.filter.assert_called_with(registry=registry)
         form = ClinicForm({"clinics": ["999"]}, registry=registry)
         self.assertFalse(form.is_valid())
-        unanswered = ClinicForm({}, registry=registry)
-        neither = ClinicForm({"other_option": "none"}, registry=registry)
+        unanswered = ClinicForm({"clinics": ["11"]}, registry=registry)
+        neither = ClinicForm(
+            {"clinics": ["11"], "other_option": "none"}, registry=registry
+        )
         self.assertTrue(unanswered.is_valid())
         self.assertTrue(neither.is_valid())
         self.assertNotEqual(
             unanswered.cleaned_data["other_option"],
             neither.cleaned_data["other_option"],
+        )
+
+    @patch("mnd.forms.signup.WorkingGroup.objects")
+    def test_clinic_selection_is_required_and_fallback_is_exclusive(self, groups):
+        manager = groups.filter.return_value
+        clinics = [
+            SimpleNamespace(pk=11, display_name="First clinic"),
+            SimpleNamespace(pk=12, display_name="Second clinic"),
+        ]
+        other = SimpleNamespace(pk=13, display_name="Other option")
+        manager.filter.side_effect = lambda **kwargs: SimpleNamespace(
+            order_by=lambda field: (
+                clinics if kwargs["type__name"] == "MND Clinic" else [other]
+            )
+        )
+        registry = object()
+        form = ClinicForm({}, registry=registry)
+        self.assertFalse(form.is_valid())
+        self.assertIn("clinics", form.errors)
+        self.assertTrue(ClinicForm({}, registry=registry, partial=True).is_valid())
+        for selected in (["11"], ["11", "12"], [NO_CLINIC_VALUE]):
+            with self.subTest(selected=selected):
+                form = ClinicForm({"clinics": selected}, registry=registry)
+                self.assertTrue(form.is_valid(), form.errors)
+                self.assertEqual(form.cleaned_data["clinics"], selected)
+        for partial in (False, True):
+            form = ClinicForm(
+                {"clinics": ["11", NO_CLINIC_VALUE]},
+                registry=registry,
+                partial=partial,
+            )
+            self.assertFalse(form.is_valid())
+            self.assertIn("clinics", form.errors)
+        self.assertEqual(
+            list(form.fields["clinics"].choices)[-1],
+            (NO_CLINIC_VALUE, NO_CLINIC_LABEL),
         )
 
     @override_settings(
@@ -2624,7 +2758,7 @@ class PatientDraftValidationTests(SimpleTestCase):
             }
         ]
     )
-    def test_consent_and_review_templates_use_configured_copy_and_actions(self):
+    def test_consent_and_review_templates_use_expected_copy_and_actions(self):
         question = SimpleNamespace(
             code="IhaveRead",
             question_label="I have read this synthetic information sheet.",
@@ -2635,10 +2769,24 @@ class PatientDraftValidationTests(SimpleTestCase):
             section_label="Synthetic participant information",
             information_link="synthetic-consent.pdf",
             information_text="<p>Configured synthetic consent details.</p>",
-            information_media="",
+            information_media="<p>Configured synthetic media.</p>",
             questions=ConsentSelectionFormTests.QuestionList([question]),
         )
-        form = ConsentSelectionForm(sections=[section])
+        other_question = SimpleNamespace(
+            code="Another",
+            question_label="Another synthetic consent statement.",
+            position=1,
+        )
+        other_section = SimpleNamespace(
+            code="2Other",
+            section_label="Synthetic other heading",
+            information_link="",
+            information_text="<p>Other synthetic instructions.</p>",
+            information_media="",
+            questions=ConsentSelectionFormTests.QuestionList([other_question]),
+        )
+        sections = [section, other_section]
+        form = ConsentSelectionForm(sections=sections)
         consent_name = ConsentSelectionForm.question_field_name(
             section.code, question.code
         )
@@ -2664,17 +2812,34 @@ class PatientDraftValidationTests(SimpleTestCase):
                     {
                         "section": section,
                         "fields": [(question, form[consent_name])],
-                    }
+                    },
+                    {
+                        "section": other_section,
+                        "fields": [
+                            (other_question, form["consent_2Other_Another"])
+                        ],
+                    },
                 ],
             },
             request=self.request({}),
         )
-        self.assertIn("Synthetic participant information", consent_html)
-        self.assertIn("Configured synthetic consent details.", consent_html)
+        self.assertIn("/static/docs/synthetic-consent.pdf", consent_html)
         self.assertIn(
-            "/static/docs/synthetic-consent.pdf", consent_html
+            'target="_blank" rel="noopener noreferrer">'
+            "View or download the Participant Information Sheet (opens in a new tab)</a>",
+            consent_html,
         )
+        self.assertIn("Please select 'Consent to all'", consent_html)
         self.assertIn("consent_1ReadPDF_IhaveRead", consent_html)
+        self.assertIn("consent_2Other_Another", consent_html)
+        for hidden_copy in (
+            section.section_label,
+            other_section.section_label,
+            "Configured synthetic consent details.",
+            "Configured synthetic media.",
+            "Other synthetic instructions.",
+        ):
+            self.assertNotIn(hidden_copy, consent_html)
         self.assertIn("Registration steps", consent_html)
         self.assertIn("Continue to review", consent_html)
         self.assertIn(
@@ -2705,11 +2870,21 @@ class PatientDraftValidationTests(SimpleTestCase):
             invited_signup,
             "consent",
             form=form,
-            consent_sections=[section],
+            consent_sections=sections,
         )
         invited_html = invited_response.content.decode()
-        self.assertIn("Synthetic participant information", invited_html)
+        self.assertIn("/static/docs/synthetic-consent.pdf", invited_html)
+        self.assertIn(
+            'target="_blank" rel="noopener noreferrer">'
+            "View or download the Participant Information Sheet (opens in a new tab)</a>",
+            invited_html,
+        )
+        self.assertIn("Please select 'Consent to all'", invited_html)
+        self.assertNotIn(section.section_label, invited_html)
+        self.assertNotIn(other_section.section_label, invited_html)
+        self.assertNotIn("Configured synthetic consent details.", invited_html)
         self.assertIn("consent_1ReadPDF_IhaveRead", invited_html)
+        self.assertIn("consent_2Other_Another", invited_html)
         self.assertIn("Confirm consent and continue", invited_html)
         self.assertIn('name="action" value="continue"', invited_html)
         self.assertIn("Save and continue later", invited_html)
@@ -2797,20 +2972,22 @@ class PatientDraftValidationTests(SimpleTestCase):
         )
         self.assertEqual(form.external_neurologist_value, "13")
 
-        selected = ClinicForm({"other_option": "13"}, registry=object())
+        selected = ClinicForm(
+            {"clinics": ["11"], "other_option": "13"}, registry=object()
+        )
         self.assertTrue(selected.external_neurologist_selected)
         self.assertTrue(selected.fields["physician"].required)
         self.assertFalse(selected.is_valid())
         self.assertIn("physician", selected.errors)
 
         selected_with_specialist = ClinicForm(
-            {"other_option": "13", "physician": "Dr Example"},
+            {"clinics": ["11"], "other_option": "13", "physician": "Dr Example"},
             registry=object(),
         )
         self.assertTrue(selected_with_specialist.is_valid())
 
         another_option = ClinicForm(
-            {"other_option": "12"}, registry=object()
+            {"clinics": ["11"], "other_option": "12"}, registry=object()
         )
         self.assertFalse(another_option.fields["physician"].required)
         self.assertTrue(another_option.is_valid(), another_option.errors)
@@ -3286,7 +3463,7 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
                 "sex": "2", "postcode": "4000", "indigenous": "no",
             }),
             ("diagnosis", {"diagnosis_year": "2021"}),
-            ("clinic", {"other_option": "none"}),
+            ("clinic", {"clinics": [NO_CLINIC_VALUE], "other_option": "none"}),
             ("consent", {"mode": "all"}),
         ):
             draft.refresh_from_db()

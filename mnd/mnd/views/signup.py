@@ -1214,7 +1214,7 @@ def _first_incomplete_step(signup, payload):
     )
     if not contact.is_valid():
         return "contact"
-    for step in ("details", "diagnosis"):
+    for step in ("details", "diagnosis", "clinic"):
         form = _step_form(step, signup, payload.get(step, {}))
         if not form.is_valid():
             return step

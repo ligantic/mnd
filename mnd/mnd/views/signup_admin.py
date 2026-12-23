@@ -15,7 +15,12 @@ from rdrf.models.definition.models import Registry
 from rdrf.models.workflow_models import SignupWorkflow
 from registry.groups.models import WorkingGroup
 
-from mnd.forms.signup import PatientDetailsForm, cde_choices
+from mnd.forms.signup import (
+    NO_CLINIC_LABEL,
+    NO_CLINIC_VALUE,
+    PatientDetailsForm,
+    cde_choices,
+)
 from mnd.views.signup import PATIENT_SCHEMA, _consent_version
 
 logger = logging.getLogger("django.security")
@@ -111,7 +116,7 @@ def _answer_choices(registry):
         .order_by()
         .values_list("pk", "name")
     }
-    choices[("clinic", "clinics")] = groups
+    choices[("clinic", "clinics")] = {**groups, NO_CLINIC_VALUE: NO_CLINIC_LABEL}
     choices[("clinic", "other_option")] = {**groups, "none": "Neither"}
     return {
         field: {str(key): str(value) for key, value in values.items()}
