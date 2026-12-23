@@ -46,12 +46,7 @@
         <div class="border bg-white p-3 h-100">
           <h3 class="h5">{% translate "I'm a carer" %}</h3>
           <p>{% translate "I'd like to enter information for a participant to review." %}</p>
-          {% if carer_signup_enabled %}
-            <a class="btn mnd-btn-forward mnd-target" href="{% url 'mnd_carer_signup_start' registry_code %}">{% translate "Continue as a carer" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></a>
-          {% else %}
-            <button type="button" class="btn mnd-btn-forward mnd-target" data-message="{% translate 'Carer registration is not yet available.' %}" onclick="window.alert(this.dataset.message)">{% translate "Continue as a carer" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></button>
-            <noscript><p class="mt-2 mb-0">{% translate "Carer registration is not yet available." %}</p></noscript>
-          {% endif %}
+          <a class="btn mnd-btn-forward mnd-target" href="{% url 'mnd_carer_signup_start' registry_code %}">{% translate "Continue as a carer" %} <span class="mnd-arrow" aria-hidden="true">&rarr;</span></a>
         </div>
       </div>
     </div>

@@ -125,7 +125,7 @@ def send_access_invitation(request, patient_signup):
 @csrf_protect
 @require_http_methods(["GET", "POST"])
 def resend(request, signup_id):
-    if not settings.MND_CARER_SIGNUP_ENABLED:
+    if not settings.SIGNUP_ACCESS_GATE_ENABLED:
         raise Http404
     signup = get_object_or_404(SignupWorkflow, pk=signup_id)
     if request.method == "GET":

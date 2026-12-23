@@ -14,7 +14,6 @@ from django.views.decorators.http import require_http_methods
 from rdrf.models.definition.models import Registry
 from rdrf.models.workflow_models import SignupWorkflow
 from registry.groups.models import WorkingGroup
-from registry.patients.models import Patient
 
 from mnd.forms.signup import PatientDetailsForm, cde_choices
 from mnd.views.signup import PATIENT_SCHEMA, _consent_version
@@ -92,7 +91,7 @@ def _answer(value, choices=None):
 
 def _answer_choices(registry):
     choices = {
-        ("details", "sex"): dict(Patient.SEX_CHOICES),
+        ("details", "sex"): dict(PatientDetailsForm.base_fields["sex"].choices),
         ("details", "indigenous"): dict(
             PatientDetailsForm.base_fields["indigenous"].choices
         ),

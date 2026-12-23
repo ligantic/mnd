@@ -79,7 +79,7 @@ from mnd.signup_finalisation import (
     REPORT_FORM,
     REPORT_SECTION,
 )
-from mnd.views import carer_signup, signup_carer_access
+from mnd.views import carer_signup, signup_admin, signup_carer_access
 from mnd.views import signup as signup_views
 from mnd.views.signup import (
     PATIENT_SCHEMA,
@@ -105,6 +105,16 @@ class SignupGateSettingsTests(SimpleTestCase):
 
 
 class SignupDraftLayoutTests(SimpleTestCase):
+    def test_patient_signup_always_links_to_carer_signup(self):
+        html = render_to_string(
+            "signup/patient_start.html",
+            {"registry_code": "mnd", "show_contact": False},
+        )
+        self.assertIn(
+            f'href="{reverse("mnd_carer_signup_start", args=["mnd"])}"',
+            html,
+        )
+
     def test_details_use_shared_date_and_demographic_layout(self):
         for is_carer, form in (
             (False, PatientDetailsForm()),
@@ -119,9 +129,27 @@ class SignupDraftLayoutTests(SimpleTestCase):
                 self.assertIn('class="mnd-date-fields"', html)
                 self.assertIn('class="mnd-demographic-fields"', html)
                 self.assertEqual(html.count('class="mnd-choice"'), 6)
+                self.assertIn(">Another term</span>", html)
+                self.assertNotIn(">Indeterminate</span>", html)
                 if is_carer:
                     self.assertIn('class="mnd-contact-fields"', html)
                     self.assertIn('name="email"', html)
+
+    def test_existing_indeterminate_answers_remain_visible_and_valid(self):
+        for form_class, kwargs in (
+            (PatientDetailsForm, {}),
+            (CarerPatientDetailsForm, {"carer_email": "carer@example.test"}),
+        ):
+            for form in (
+                form_class(initial={"sex": "3"}, **kwargs),
+                form_class(data={"sex": "3"}, partial=True, **kwargs),
+            ):
+                with self.subTest(form=form):
+                    self.assertIn("Indeterminate", str(form["sex"]))
+                    self.assertRegex(str(form["sex"]), r'value="3"[^>]* checked')
+                    if form.is_bound:
+                        self.assertTrue(form.is_valid(), form.errors)
+                        self.assertEqual(form.cleaned_data["sex"], "3")
 
     @patch("rdrf.templatetags.get_most_relevant_registry.Registry.objects.all")
     def test_carer_steps_include_navigation_and_field_scripts(self, registries):
@@ -152,7 +180,6 @@ class SignupDraftLayoutTests(SimpleTestCase):
 
 @override_settings(
     SIGNUP_ACCESS_GATE_ENABLED=True,
-    MND_CARER_SIGNUP_ENABLED=True,
     CSRF_FAILURE_VIEW="mnd.views.signup.signup_csrf_failure",
     MND_SIGNUP_CSRF_FALLBACK_VIEW="django.views.csrf.csrf_failure",
 )
@@ -321,32 +348,28 @@ class SignupSessionRecoveryTests(SimpleTestCase):
     @patch("mnd.views.signup.request_resume")
     @patch("mnd.views.signup.validate_recaptcha", return_value={"success": True})
     @patch("mnd.views.signup.get_object_or_404")
-    def test_resume_request_uses_enabled_roles_and_neutral_response(
+    def test_resume_request_uses_patient_and_carer_roles(
         self, get_registry, captcha, send_resume, render
     ):
         registry = get_registry.return_value
         registry.has_feature.return_value = True
         send_resume.return_value = False
         render.return_value = HttpResponse()
-        for carer_enabled, roles in (
-            (True, ["patient", "carer"]), (False, ["patient"])
-        ):
-            request = self.factory.post(
-                reverse("mnd_signup_resume_help"),
-                {
-                    "email": "synthetic@example.test",
-                    "surname": "Example",
-                    "g-recaptcha-response": "synthetic",
-                },
-            )
-            request._dont_enforce_csrf_checks = True
-            with self.subTest(carer_enabled=carer_enabled), override_settings(
-                MND_CARER_SIGNUP_ENABLED=carer_enabled
-            ):
-                signup_views.signup_resume_help(request)
-                self.assertEqual(send_resume.call_args.kwargs["candidate_roles"], roles)
-                self.assertEqual(send_resume.call_args.args[1], None)
-                self.assertTrue(render.call_args.args[2]["sent"])
+        request = self.factory.post(
+            reverse("mnd_signup_resume_help"),
+            {
+                "email": "synthetic@example.test",
+                "surname": "Example",
+                "g-recaptcha-response": "synthetic",
+            },
+        )
+        request._dont_enforce_csrf_checks = True
+        signup_views.signup_resume_help(request)
+        self.assertEqual(
+            send_resume.call_args.kwargs["candidate_roles"], ["patient", "carer"]
+        )
+        self.assertEqual(send_resume.call_args.args[1], None)
+        self.assertTrue(render.call_args.args[2]["sent"])
 
     @patch("mnd.views.signup.render", return_value=HttpResponse())
     @patch("mnd.views.signup.request_resume")
@@ -493,7 +516,6 @@ class SignupResumeEmailTests(SimpleTestCase):
 
 @override_settings(
     SIGNUP_ACCESS_GATE_ENABLED=True,
-    MND_CARER_SIGNUP_ENABLED=True,
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     DEFAULT_FROM_EMAIL="registry@example.com",
     CURATOR_EMAIL="curator@example.com",
@@ -1630,6 +1652,32 @@ class PatientAccountCreationTests(TestCase):
             "new_password2": "Purple!Door52",
         }
 
+    def test_another_term_is_preserved_in_reporting_and_mapped_to_demographics(self):
+        self.signup.payload["details"]["sex"] = "another_term"
+        self.signup.save(update_fields=["payload"])
+        self.assertEqual(
+            signup_admin._answer_choices(self.registry)[("details", "sex")][
+                "another_term"
+            ],
+            "Another term",
+        )
+        self.verify_email()
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(self.setup_url, self.setup_data())
+        self.assertRedirects(
+            response, reverse("login_router"), fetch_redirect_response=False
+        )
+        self.signup.refresh_from_db()
+        patient = Patient.objects.get(user=self.signup.initiating_user)
+        self.assertEqual(patient.sex, "3")
+        self.assertEqual(self.signup.payload["details"]["sex"], "another_term")
+        report = ClinicalData.objects.get(collection="cdes", django_id=patient.pk)
+        values = {
+            entry["code"]: entry["value"]
+            for entry in report.data["forms"][0]["sections"][0]["cdes"]
+        }
+        self.assertEqual(values["mndSignupSex"], "Another term")
+
     def test_verified_submission_creates_patient_and_consent_records(self):
         self.assertEqual(
             self.client.post(self.setup_url, self.setup_data()).status_code, 403
@@ -2329,6 +2377,18 @@ class PatientDraftValidationTests(SimpleTestCase):
         )
         self.assertTrue(form.is_valid(), form.errors)
         self.assertEqual(form.cleaned_data["indigenous"], "prefer_not")
+        form = PatientDetailsForm(
+            {
+                "dob_day": "29",
+                "dob_month": "2",
+                "dob_year": "2000",
+                "sex": "another_term",
+                "postcode": "4000",
+                "indigenous": "prefer_not",
+            }
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["sex"], "another_term")
         self.assertFalse(PatientDetailsForm({"sex": "Another term"}).is_valid())
 
     def test_postcode_and_indigenous_choice_required_to_continue(self):
@@ -2550,7 +2610,6 @@ class PatientDraftValidationTests(SimpleTestCase):
             }
         ]
     )
-    @override_settings(MND_CARER_SIGNUP_ENABLED=True)
     def test_consent_and_review_templates_use_configured_copy_and_actions(self):
         question = SimpleNamespace(
             code="IhaveRead",
@@ -2643,16 +2702,6 @@ class PatientDraftValidationTests(SimpleTestCase):
         self.assertNotIn("Registration steps", invited_html)
         self.assertNotIn("Continue to review", invited_html)
         self.assertNotIn("?step=clinic", invited_html)
-        with override_settings(MND_CARER_SIGNUP_ENABLED=False):
-            disabled_html = signup_views._render_step(
-                self.request({}),
-                invited_signup,
-                "consent",
-                form=form,
-                consent_sections=[section],
-            ).content.decode()
-        self.assertIn("Registration steps", disabled_html)
-        self.assertIn("Continue to review", disabled_html)
         with patch(
             "mnd.views.signup._consent_form",
             side_effect=ValidationError("Synthetic consent unavailable"),
@@ -2975,7 +3024,7 @@ class PatientDraftValidationTests(SimpleTestCase):
 
 
 @override_settings(
-    MND_CARER_SIGNUP_ENABLED=True,
+    SIGNUP_ACCESS_GATE_ENABLED=True,
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
     DEFAULT_FROM_EMAIL="registry@example.com",
 )
@@ -3034,7 +3083,9 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
         self.assertContains(replay, "This link could not be used")
         self.assertNotContains(replay, "associated with an existing account")
 
-    def _create_proposal(self, existing_carer=False, stop_after_invitation=False):
+    def _create_proposal(
+        self, existing_carer=False, stop_after_invitation=False, sex="2"
+    ):
         if existing_carer:
             carer = get_user_model().objects.create_user(
                 username="carer@example.com", email="carer@example.com",
@@ -3079,7 +3130,7 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
                 "given_name": "Proposed", "surname": "Patient",
                 "email": "patient@example.com",
                 "dob_day": "2", "dob_month": "1", "dob_year": "2000",
-                "sex": "2", "postcode": "4000", "indigenous": "prefer_not",
+                "sex": sex, "postcode": "4000", "indigenous": "prefer_not",
             }),
             ("diagnosis", {
                 "diagnosis_year": "2020", "diagnosis_type": "synthetic",
@@ -3285,9 +3336,11 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
         self.assertTrue(can_sign_consent(patient.carer, patient))
         self.assertEqual(source.carer_access_state, SignupWorkflow.ACCESS_APPROVED)
 
-    @override_settings(MND_CARER_SIGNUP_ENABLED=False)
-    def test_carer_start_is_disabled_without_feature_gate(self):
-        response = self.client.get(reverse("mnd_carer_signup_start", args=["mnd"]))
+    @override_settings(SIGNUP_ACCESS_GATE_ENABLED=False)
+    def test_carer_start_is_disabled_with_signup_gate(self):
+        response = self.client.get(
+            reverse("mnd_carer_signup_start", args=["mnd"])
+        )
         self.assertEqual(response.status_code, 404)
 
     def test_existing_carer_verifies_each_access_invitation(self):
@@ -3353,8 +3406,9 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
         self.assertIn("email", form.errors)
 
     def test_approval_without_access_never_invites_or_links_carer(self):
-        source, draft, participant = self._create_proposal()
+        source, draft, participant = self._create_proposal(sex="another_term")
         url = reverse("signup_continue", args=[draft.pk])
+        self.assertContains(participant.get(url), "Another term")
         self.assertEqual(participant.post(url, {
             "revision": draft.revision, "source_revision": source.revision,
             "decision": "approved",
@@ -3373,6 +3427,15 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
         self.assertEqual(self._complete_participant(draft, participant).status_code, 302)
         source.refresh_from_db()
         patient = Patient.objects.get(user=source.patient_user)
+        self.assertEqual(patient.sex, "3")
+        draft.refresh_from_db()
+        self.assertEqual(draft.payload["details"]["sex"], "another_term")
+        report = ClinicalData.objects.get(collection="cdes", django_id=patient.pk)
+        values = {
+            entry["code"]: entry["value"]
+            for entry in report.data["forms"][0]["sections"][0]["cdes"]
+        }
+        self.assertEqual(values["mndSignupSex"], "Another term")
         self.assertEqual(source.carer_access_state, SignupWorkflow.ACCESS_NOT_REQUESTED)
         self.assertIsNone(patient.carer_id)
         self.assertFalse(SignupReviewDraft.objects.filter(source=draft).exists())

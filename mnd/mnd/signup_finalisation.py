@@ -21,7 +21,12 @@ from registry.groups.models import WorkingGroup
 from registry.patients.models import AddressType, Patient, PatientAddress
 from registry.patients.patient_stage_flows import get_registry_stage_flow
 
-from mnd.forms.signup import MNDDetailsForm, PatientDetailsForm
+from mnd.forms.signup import (
+    SIGNUP_SEX_ANOTHER_TERM,
+    SIGNUP_SEX_LEGACY_INDETERMINATE,
+    MNDDetailsForm,
+    PatientDetailsForm,
+)
 
 REPORT_CONTEXT = "SignupResponsesCFG"
 REPORT_FORM = "mndSignupResponsesForm"
@@ -79,7 +84,11 @@ def create_patient_records(signup, account):
         date_of_birth=date(
             details["dob_year"], details["dob_month"], details["dob_day"]
         ),
-        sex=details["sex"],
+        sex=(
+            SIGNUP_SEX_LEGACY_INDETERMINATE
+            if details["sex"] == SIGNUP_SEX_ANOTHER_TERM
+            else details["sex"]
+        ),
         user=account,
     )
     patient.rdrf_registry.add(registry)
@@ -188,7 +197,9 @@ def _report_data(signup):
         "mndSignupDateOfBirth": date(
             details["dob_year"], details["dob_month"], details["dob_day"]
         ).isoformat(),
-        "mndSignupSex": _choice_label(details["sex"], Patient.SEX_CHOICES),
+        "mndSignupSex": _choice_label(
+            details["sex"], PatientDetailsForm.base_fields["sex"].choices
+        ),
         "mndSignupPostcode": details.get("postcode", ""),
         "mndSignupIndigenous": _choice_label(
             details["indigenous"],

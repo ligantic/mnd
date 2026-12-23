@@ -146,6 +146,10 @@
   min-width: 0;
 }
 
+.mnd-theme .mnd-postcode-field + .mnd-demographic-fields {
+  padding-top: var(--mnd-space-2);
+}
+
 .mnd-theme .mnd-choice-list {
   display: grid;
   gap: var(--mnd-target-gap);

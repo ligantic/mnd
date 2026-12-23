@@ -11,6 +11,13 @@ from rdrf.services.signup import normalize_email
 from registry.groups.models import WorkingGroup
 from registry.patients.models import Patient
 
+SIGNUP_SEX_ANOTHER_TERM = "another_term"
+SIGNUP_SEX_LEGACY_INDETERMINATE = "3"
+SIGNUP_SEX_CHOICES = (
+    *Patient.SEX_CHOICES,
+    (SIGNUP_SEX_ANOTHER_TERM, _("Another term")),
+)
+
 
 class DraftForm(forms.Form):
     def __init__(self, *args, partial=False, **kwargs):
@@ -86,7 +93,7 @@ class PatientDetailsForm(DraftForm):
     )
     sex = forms.ChoiceField(
         label=_("Sex at birth"),
-        choices=Patient.SEX_CHOICES,
+        choices=SIGNUP_SEX_CHOICES,
         widget=forms.RadioSelect,
     )
     indigenous = forms.ChoiceField(
@@ -102,6 +109,18 @@ class PatientDetailsForm(DraftForm):
     def __init__(self, *args, partial=False, **kwargs):
         super().__init__(*args, partial=partial, **kwargs)
         self.partial = partial
+        selected_sex = (
+            self.data.get(self.add_prefix("sex"))
+            if self.is_bound
+            else self.initial.get("sex")
+        )
+        # Retain saved legacy answers without offering them on new drafts.
+        if selected_sex != SIGNUP_SEX_LEGACY_INDETERMINATE:
+            self.fields["sex"].widget.choices = [
+                (value, label)
+                for value, label in SIGNUP_SEX_CHOICES
+                if value != SIGNUP_SEX_LEGACY_INDETERMINATE
+            ]
         for name in ("dob_day", "dob_month", "dob_year"):
             self.fields[name].signup_optional = False
 

@@ -104,7 +104,6 @@ def start(request, registry_code):
     registry = get_object_or_404(Registry, code=registry_code)
     if (
         registry_code != "mnd"
-        or not settings.MND_CARER_SIGNUP_ENABLED
         or not settings.SIGNUP_ACCESS_GATE_ENABLED
         or not registry.has_feature(RegistryFeatures.SIGNUP)
     ):
