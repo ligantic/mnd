@@ -5,6 +5,7 @@ from datetime import date
 from django import forms
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+from django.utils.safestring import mark_safe
 from django.utils.translation import gettext_lazy as _
 from rdrf.models.definition.models import CommonDataElement
 from rdrf.services.signup import normalize_email
@@ -262,8 +263,12 @@ class ClinicForm(DraftForm):
         label=_("MND Clinic"),
         required=True,
         widget=forms.CheckboxSelectMultiple,
-        help_text=_(
-            "Select one or more clinics, or indicate that you do not attend one of these clinics."
+        help_text=mark_safe(
+            _(
+                "<strong>Please select a clinic that you attend or will attend</strong> "
+                "AND <strong>Selecting a clinic means that your clinic can view "
+                "and collect your clinical information</strong>"
+            )
         ),
     )
     other_option = forms.ChoiceField(

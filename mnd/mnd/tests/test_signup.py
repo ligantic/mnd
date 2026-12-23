@@ -2401,6 +2401,13 @@ class PatientDraftValidationTests(SimpleTestCase):
             {"step": "clinic", "form": form, "is_carer": True},
         )
         self.assertEqual(patient_fields, carer_fields)
+        self.assertIn(
+            '<p class="form-text" id="id_clinics_helptext">'
+            "<strong>Please select a clinic that you attend or will attend</strong> "
+            "AND <strong>Selecting a clinic means that your clinic can view "
+            "and collect your clinical information</strong></p>",
+            patient_fields,
+        )
         self.assertNotIn(">Neither</span>", patient_fields)
         self.assertIn("data-no-clinic-option", patient_fields)
         self.assertIn(str(NO_CLINIC_LABEL), patient_fields)
