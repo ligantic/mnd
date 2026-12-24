@@ -39,6 +39,10 @@ PDF_TEMPLATES_PATH = f"{os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 # Content Security Policy
 CSP_CHILD_SRC = ["'self'", "https://www.youtube.com"]
+if "https://fonts.googleapis.com" not in CSP_STYLE_SRC:
+    CSP_STYLE_SRC = [*CSP_STYLE_SRC, "https://fonts.googleapis.com"]
+if "https://fonts.gstatic.com" not in CSP_FONT_SRC:
+    CSP_FONT_SRC = [*CSP_FONT_SRC, "https://fonts.gstatic.com"]
 
 # Currently using registration from base TRRF as-is, but keeping these for future reference
 #

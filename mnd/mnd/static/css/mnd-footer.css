@@ -1,0 +1,85 @@
+@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@600&display=swap");
+
+.mnd-footer__divider {
+  height: 1px;
+  margin: 24px 0 16px;
+  background: #e4e4e7;
+}
+
+.mnd-footer__fine-print,
+.mnd-footer__fine-print-end,
+.mnd-footer__ligantic {
+  display: flex;
+  align-items: center;
+}
+
+.mnd-footer__fine-print {
+  justify-content: space-between;
+  color: #6a717d;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.mnd-footer__fine-print p {
+  margin: 0;
+}
+
+.mnd-footer__fine-print-end {
+  gap: 24px;
+}
+
+.footer-wrap .mnd-footer__ligantic {
+  min-height: 28px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #000;
+  font-family: Poppins, sans-serif;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 16px;
+  text-decoration: none;
+}
+
+.footer-wrap .mnd-footer__ligantic:hover,
+.footer-wrap .mnd-footer__ligantic:focus-visible {
+  border-color: #005cd6;
+  background: rgba(0, 92, 214, 0.1);
+  color: #005cd6;
+  text-decoration: none;
+}
+
+.mnd-footer__ligantic-icon {
+  width: 21px;
+  height: 16px;
+  margin-right: 3px;
+}
+
+.mnd-footer__ligantic-wordmark {
+  width: 41px;
+  height: 11px;
+  margin-left: 2px;
+}
+
+@media (max-width: 767.98px) {
+  .mnd-footer__fine-print {
+    flex-direction: column;
+    gap: 32px;
+  }
+
+  .mnd-footer__fine-print-end {
+    width: 100%;
+    justify-content: space-between;
+    gap: 16px;
+  }
+}
+
+@media (max-width: 419.98px) {
+  .mnd-footer__fine-print-end {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
