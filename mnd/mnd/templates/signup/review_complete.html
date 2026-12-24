@@ -3,6 +3,7 @@
 {% block signup_content %}
 <section class="mnd-surface">
   <h2 class="h4">{% translate "Registration complete" %}</h2>
+  <p>{% translate "Thank you for registering with the MiNDAUS Registry." %}</p>
   {% if carer_requested %}
     {% if sent %}
       <p>{% translate "An invitation has been sent to your chosen carer." %}</p>
@@ -14,6 +15,6 @@
       </form>
     {% endif %}
   {% endif %}
-  <a class="btn btn-primary mnd-target" href="{% url 'login_router' %}">{% translate "Continue" %}</a>
+  <a class="btn btn-primary mnd-target" href="{% url 'registry:patient_page' 'mnd' %}">{% translate "Continue" %}</a>
 </section>
 {% endblock %}

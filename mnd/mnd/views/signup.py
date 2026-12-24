@@ -473,7 +473,7 @@ def patient_account_setup(request, signup_id):
                 if needs_two_factor:
                     return redirect("two_factor:login")
                 login(request, authenticated)
-                return redirect("login_router")
+                return render(request, "signup/review_complete.html")
             logger.warning("Automatic sign-in after signup was unavailable")
         return render(
             request, "signup/patient_account_signin_required.html", status=503

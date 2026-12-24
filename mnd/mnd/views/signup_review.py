@@ -445,8 +445,6 @@ def finalise_patient(request, draft, link):
 
 
 def _complete_patient(request, draft, link):
-    from django.shortcuts import redirect
-
     link.source.refresh_from_db()
     if link.source.carer_access_state == SignupWorkflow.ACCESS_PENDING:
         from mnd.views.signup_carer_access import send_access_invitation
@@ -466,4 +464,4 @@ def _complete_patient(request, draft, link):
             },
             status=200 if sent else 503,
         )
-    return redirect("login_router")
+    return render(request, "signup/review_complete.html")

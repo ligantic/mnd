@@ -61,6 +61,7 @@ from rdrf.services.signup import (
     transition_signup,
 )
 from registry.groups.models import WorkingGroup, WorkingGroupType
+from registry.patients.admin_forms import PatientAddressForm
 from registry.patients.models import AddressType, ConsentValue, Patient
 from report.models import ReportCdeHeadingFormat, ReportDesign
 from report.report_builder import ReportBuilder
@@ -178,6 +179,72 @@ class SignupDraftLayoutTests(SimpleTestCase):
                     self.assertIn(script, html)
                 if step == "clinic":
                     self.assertIn('name="other_option_touched"', html)
+
+
+class PatientCompletionPageTests(SimpleTestCase):
+    def setUp(self):
+        self.request = RequestFactory().post(
+            "/", {"revision": "1", "new_password1": "Purple!Door52"}
+        )
+        self.request._dont_enforce_csrf_checks = True
+        self.request.user = AnonymousUser()
+        self.request.session = Mock(session_key="session")
+        self.registries = patch(
+            "rdrf.templatetags.get_most_relevant_registry.Registry.objects.all"
+        )
+        self.registries.start().return_value.count.return_value = 0
+        self.addCleanup(self.registries.stop)
+
+    def test_patient_password_setup_displays_completion(self):
+        signup = SimpleNamespace(
+            pk=uuid4(),
+            contact_email="patient@example.test",
+            initiating_user_id=None,
+            email_state=SignupWorkflow.EMAIL_VERIFIED,
+            signup_state=SignupWorkflow.SIGNUP_SUBMITTED,
+        )
+        account = get_user_model()(
+            pk=1, username=signup.contact_email, is_active=True
+        )
+        form = Mock()
+        form.is_valid.return_value = True
+        form.cleaned_data = {"new_password1": "Purple!Door52"}
+        with (
+            patch("mnd.views.signup.get_object_or_404", return_value=signup),
+            patch("mnd.views.signup_review._link_for_draft", return_value=None),
+            patch("mnd.views.signup._supported_signup", return_value=True),
+            patch("mnd.views.signup.can_access_draft", return_value=True),
+            patch("mnd.views.signup.SetPasswordForm", return_value=form),
+            patch("mnd.views.signup._create_patient_account", return_value=account),
+            patch("mnd.views.signup.authenticate", return_value=account),
+            patch("mnd.views.signup.default_device", return_value=None),
+            patch("mnd.views.signup.login") as login,
+        ):
+            response = signup_views.patient_account_setup(self.request, signup.pk)
+        login.assert_called_once_with(self.request, account)
+        self.assertContains(response, "Thank you for registering")
+        self.assertContains(response, 'href="/patients/mnd/patient"')
+
+    def test_carer_assisted_completion_preserves_invitation_feedback(self):
+        from mnd.views.signup_review import _complete_patient
+
+        draft = SimpleNamespace(pk=uuid4())
+        source = Mock(carer_access_state=SignupWorkflow.ACCESS_NOT_REQUESTED)
+        link = SimpleNamespace(source=source)
+        response = _complete_patient(self.request, draft, link)
+        self.assertContains(response, "Thank you for registering")
+        self.assertContains(response, 'href="/patients/mnd/patient"')
+        self.assertNotContains(response, "An invitation has been sent")
+
+        source.carer_access_state = SignupWorkflow.ACCESS_PENDING
+        with patch(
+            "mnd.views.signup_carer_access.send_access_invitation", return_value=True
+        ) as send:
+            response = _complete_patient(self.request, draft, link)
+        send.assert_called_once_with(self.request, draft)
+        self.assertContains(response, "Thank you for registering")
+        self.assertContains(response, 'href="/patients/mnd/patient"')
+        self.assertContains(response, "An invitation has been sent")
 
 
 @override_settings(
@@ -1666,9 +1733,7 @@ class PatientAccountCreationTests(TestCase):
         self.verify_email()
         with self.captureOnCommitCallbacks(execute=True):
             response = self.client.post(self.setup_url, self.setup_data())
-        self.assertRedirects(
-            response, reverse("login_router"), fetch_redirect_response=False
-        )
+        self.assertContains(response, "Thank you for registering")
         self.signup.refresh_from_db()
         patient = Patient.objects.get(user=self.signup.initiating_user)
         self.assertEqual(patient.sex, "3")
@@ -1710,9 +1775,8 @@ class PatientAccountCreationTests(TestCase):
                 excluded_recipients=(patient.user.email,),
             )
 
-        self.assertRedirects(
-            response, reverse("login_router"), fetch_redirect_response=False
-        )
+        self.assertContains(response, "Thank you for registering")
+        self.assertContains(response, 'href="/patients/mnd/patient"')
         self.signup.refresh_from_db()
         account = self.signup.initiating_user
         self.assertEqual(int(self.client.session["_auth_user_id"]), account.pk)
@@ -1727,7 +1791,13 @@ class PatientAccountCreationTests(TestCase):
         self.assertTrue(account.is_active)
         self.assertEqual(patient.date_of_birth, date(2000, 1, 2))
         self.assertEqual(patient.sex, "2")
-        self.assertEqual(patient.patientaddress_set.get().postcode, "4000")
+        address = patient.patientaddress_set.get()
+        self.assertEqual(address.country, "AU")
+        self.assertEqual(address.postcode, "4000")
+        self.assertIn(
+            "<option value='AU' selected>Australia</option>",
+            str(PatientAddressForm(instance=address)["country"]),
+        )
         self.assertTrue(patient.working_groups.filter(pk=self.clinic.pk).exists())
         self.assertTrue(
             ConsentValue.objects.get(
@@ -1979,10 +2049,9 @@ class PatientAccountCreationTests(TestCase):
         self.signup.payload["clinic"]["clinics"] = [NO_CLINIC_VALUE]
         self.signup.save(update_fields=["payload"])
         self.verify_email()
-        self.assertRedirects(
+        self.assertContains(
             self.client.post(self.setup_url, self.setup_data()),
-            reverse("login_router"),
-            fetch_redirect_response=False,
+            "Thank you for registering",
         )
         self.signup.refresh_from_db()
         patient = Patient.objects.get(user=self.signup.initiating_user)
@@ -2091,10 +2160,9 @@ class PatientAccountCreationTests(TestCase):
         self.signup.payload["diagnosis"]["diagnosis_other"] = "Synthetic diagnosis"
         self.signup.save(update_fields=["payload"])
         self.verify_email()
-        self.assertRedirects(
+        self.assertContains(
             self.client.post(self.setup_url, self.setup_data()),
-            reverse("login_router"),
-            fetch_redirect_response=False,
+            "Thank you for registering",
         )
         report = ClinicalData.objects.get(collection="cdes")
         for code, expected in (
@@ -3481,7 +3549,8 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
             self.assertEqual(response.status_code, 302, response.content[:2000])
         draft.refresh_from_db()
         response = self._complete_participant(draft, participant)
-        self.assertEqual(response.status_code, 302, response.content[:2000])
+        self.assertContains(response, "Thank you for registering")
+        self.assertContains(response, 'href="/patients/mnd/patient"')
         source.refresh_from_db()
         patient = Patient.objects.get(user=source.patient_user)
         self.assertEqual(patient.given_names, "Independent")
@@ -3541,7 +3610,8 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
         response = participant.post(
             reverse("mnd_carer_access_resend", args=[draft.pk])
         )
-        self.assertEqual(response.status_code, 200, response.content[:2000])
+        self.assertContains(response, "Thank you for registering")
+        self.assertContains(response, "An invitation has been sent")
         self.assertEqual(mail.outbox[-1].to, ["carer@example.com"])
         access_draft = SignupReviewDraft.objects.get(source=draft).draft
         token = self._email_token()
@@ -3601,7 +3671,8 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
         }).status_code, 302)
         draft.refresh_from_db()
         response = self._complete_participant(draft, participant)
-        self.assertEqual(response.status_code, 200, response.content[:2000])
+        self.assertContains(response, "Thank you for registering")
+        self.assertContains(response, "An invitation has been sent")
         source.refresh_from_db()
         patient = Patient.objects.get(user=source.patient_user)
         self.assertIsNone(patient.carer_id)
@@ -3663,7 +3734,10 @@ class CarerSignupJourneyTests(PatientAccountCreationTests):
             "revision": draft.revision, "mode": "all",
         }).status_code, 302)
         draft.refresh_from_db()
-        self.assertEqual(self._complete_participant(draft, participant).status_code, 302)
+        self.assertContains(
+            self._complete_participant(draft, participant),
+            "Thank you for registering",
+        )
         source.refresh_from_db()
         patient = Patient.objects.get(user=source.patient_user)
         self.assertEqual(patient.sex, "3")

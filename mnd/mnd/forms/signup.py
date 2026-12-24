@@ -276,7 +276,7 @@ class ClinicForm(DraftForm):
         required=False,
         widget=ExclusiveCheckboxSelect,
         help_text=_(
-            "Select at most one. Uncheck it to choose neither; clinic selections are separate."
+            "Select at most one. Clinic selections are separate."
         ),
     )
     physician = forms.CharField(

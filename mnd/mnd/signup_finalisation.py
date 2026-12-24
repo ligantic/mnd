@@ -116,7 +116,7 @@ def create_patient_records(signup, account):
             address_type=AddressType.objects.get(type="Home"),
             address="",
             suburb="",
-            country="",
+            country="AU",
             state="",
             postcode=details["postcode"],
         )
